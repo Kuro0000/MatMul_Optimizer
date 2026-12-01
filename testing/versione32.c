@@ -75,12 +75,16 @@ int main(void) {
     }
     clock_t start_normal = clock();
     for (int i = 0; i < iterazioni; i++) {
-        output_normal[i] = input1[i] * input2[i];
+        //output_normal[i] = pow(input1[i], input2[i]);
+        output_normal[i] = 0;
+        for(int j=0;j<input2[i];j++) {
+            output_normal[i]*=input2[i];
+        }
     }
     clock_t end_normal = clock();
     clock_t start_log = clock();
     for (int i = 0; i < iterazioni; i++) {
-        output_log[i] = fast_exp2(fast_log2(input1[i]) + fast_log2(input2[i]));
+        output_log[i] = fast_exp2(input1[i] * fast_log2(input2[i]));
     }
     clock_t end_log = clock();
     clock_t start_fast_mul = clock();
