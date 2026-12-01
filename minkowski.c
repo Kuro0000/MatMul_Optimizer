@@ -1,4 +1,4 @@
-// Matrice delle distanze di Minkowski su CPU e GPU, con e senza il trucco dei bit IEEE 754
+// MatVrice delle distanze di Minkowski su CPU e GPU, con e senza il trucco dei bit IEEE 754
 //
 //     C[i][j] = somma_k |A[i][k] - B[j][k]|^p        A: N query x D feature, B: M punti x D feature
 //
@@ -37,7 +37,14 @@
 #include <string.h>
 #include <limits.h>
 #include <math.h>
+#include <immintrin.h>
+#include <x86intrin.h>
 #include <time.h>
+
+
+#define R_LENGTH 256
+#define  SSE_DATA_LANE 8
+#define DATA_SIZE 4
 
 #define K 7                         // bit delle tabelle di correzione: 2^K = 128 voci
 #define NT (1 << K)
@@ -82,8 +89,28 @@ static void minkowski_cpu(const float *A, const float *B, float *C, int N, int M
             float acc = 0.0f;
             for (int k = 0; k < D; k++)
                 acc += powf(fabsf(A[i * D + k] - B[j * D + k]), p);
-            C[i * M + j] = powf(acc, 1/p);;
+            C[i * M + j] = powf(acc, 1/p);
         }
+}
+
+static inline void minkowski_SIMD( const float *A, const float *B, float *C, int N, int M, int D, float p){
+    __m256 tempA;
+    __m256 tempB;
+    __m256 acc;
+
+    __m256 mask = _mm256_set1_epi32(0x7FFFFFFF);
+    for (int i = 0; i < N; i+=DATA_SIZE){
+        tempA =_mm256_load_ps(A+i);
+        for (int j = 0; j < M; j+=DATA_SIZE) {
+            tempB = _mm256_load_ps(B+j);
+            acc = _mm256_setzero_ps();
+            acc = _mm256_sub_ps(tempA, tempB);
+            acc = _mm256_and_ps(acc, mask);
+            acc = _m256_pow_ps(acc, p);
+
+
+        }
+    }
 }
 
 // |d|^p con il trucco dei bit, in tre passi:
@@ -173,7 +200,7 @@ int main(int argc, char **argv) {
     }
     if (reps < 1 || reps > REPS_MAX) reps = 7;
 
-    
+
     size_t nA = (size_t)N * D, nB = (size_t)M * D, nC = (size_t)N * M;
     float *A = (float *)malloc(nA * sizeof(float));
     float *B = (float *)malloc(nB * sizeof(float));
@@ -197,7 +224,7 @@ int main(int argc, char **argv) {
     minkowski_cpu_trucco(A, B, C_trc, N, M, D, p);
     t_trc = cpuSecond() - t0;
 
-    
+
 
     // ---------------- Risultati ----------------
     // Riferimento: la CPU standard; senza CPU, la GPU SFU (errore ~1e-6 rispetto a powf)
@@ -213,10 +240,10 @@ int main(int argc, char **argv) {
     printf("CPU trucco %f %f %f %lf\n", t_trc, t_cpu, termini, e_trc);
 
 
-    
+
     printf("\n");
     printf("Trucco su CPU:   %.2fx rispetto a powf\n", t_cpu / t_trc);
-   
+
 
     free(A); free(B); free(C_cpu); free(C_trc); free(nn_ref); free(nn);
     return 0;
