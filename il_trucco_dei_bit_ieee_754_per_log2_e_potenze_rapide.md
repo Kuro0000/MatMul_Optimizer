@@ -224,17 +224,17 @@ Partiamo dal valore $`L = 21\,682\,944`$ appena trovato per $`\log_2(6.0)`$.
 
 ## 6. Riduzione dell'errore tramite approssimazione polinomiale
 
-Per ridurre l'errore rispetto alle sole tabelle di lookup esistono **due approcci polinomiali distinti**:
+Per ridurre l'errore rispetto alle sole tabelle di lookup esistono **due approcci polinomiali distinti**, ciascuno applicabile sia in andata ($`\text{float} \to \log_2\vert{}d\vert{}`$) sia al ritorno ($`\log_2 \to \text{float}`$):
 
 1. **Approccio Ibrido (Tabella + Polinomio a tratti):** mantiene una piccola tabella per dividere l'intervallo in celle, ma all'interno di ciascuna cella usa una retta o una parabola per correggere lo scostamento $`\delta`$ dal centro.
 
-2. **Approccio Polinomiale Puro (senza tabelle, stile *FlashAttention-4*):** elimina completamente le tabelle di lookup e approssima l'intera funzione su un singolo intervallo ridotto tramite un polinomio cubico valutato con istruzioni FMA (*Fused Multiply-Add*).
+2. **Approccio Polinomiale Puro (senza tabelle, stile *FlashAttention-4*):** elimina completamente le tabelle di lookup e approssima sia il logaritmo sia l'esponenziale su un singolo intervallo ridotto tramite un polinomio cubico valutato con istruzioni FMA (*Fused Multiply-Add*).
 
 ### Metodo A: Tabella + Polinomio a tratti (Piecewise Polynomial)
 
-Il metodo basato esclusivamente sulle tabelle (`tab_log` e `tab_exp`) descritto nella prima parte approssima l'errore con una funzione **costante a tratti** (a gradini): all'interno di ciascuna delle $`128`$ celle, ogni valore di $`M`$ riceve esattamente la stessa correzione calcolata al centro $`x_i`$. Questo introduce un piccolo errore residuo dovuto alla distanza $`\delta = M - x_i`$ tra il punto reale e il centro della cella.
+Il metodo basato esclusivamente sulle tabelle (`tab_log` e `tab_exp`) descritto nella prima parte approssima l'errore con una funzione **costante a tratti** (a gradini): all'interno di ciascuna delle $`128`$ celle, ogni valore riceve esattamente la stessa correzione calcolata al centro $`x_i`$. Questo introduce un piccolo errore residuo dovuto alla distanza $`\delta`$ tra il punto reale e il centro della cella.
 
-Invece di considerare l'errore costante dentro ogni cella $`i`$, possiamo modellare l'andamento della curva all'interno del singolo sotto-intervallo tramite un **polinomio di grado basso** (tipicamente di 1° grado, cioè una retta tangente) in funzione dello scostamento $`\delta = M - x_i`$:
+Invece di considerare l'errore costante dentro ogni cella $`i`$, possiamo modellare l'andamento della curva all'interno del singolo sotto-intervallo tramite un **polinomio di grado basso** (tipicamente di 1° grado, cioè una retta tangente) in funzione dello scostamento $`\delta`$:
 
 ```math
 f(x_i + \delta) \approx c_0(i) + c_1(i) \cdot \delta
@@ -244,80 +244,130 @@ f(x_i + \delta) \approx c_0(i) + c_1(i) \cdot \delta
 
 * **Grado 1 (Tabella + Tangente):** aggiunge il termine $`c_1(i) \cdot \delta`$, dove $`c_1(i)`$ è la pendenza (derivata) della funzione nella cella $`i`$. L'errore crolla quadraticamente ($`\propto 1/N_T^2`$).
 
-#### Come funziona il calcolo con polinomio di 1° grado (Lineare a tratti)
+#### A1. Andata (`float` $`\to \log_2\vert{}d\vert{}`$): Polinomio a tratti per $`\log_2(1 + M)`$
 
 1. **Estrazione di indice ($`i`$) e scostamento ($`\delta`$):**
 
-   * I $`K = 7`$ bit più significativi della mantissa selezionano la cella $`i`$.
+   * I $`K = 7`$ bit più significativi della mantissa $`m`$ selezionano la cella $`i`$.
 
    * I restanti $`23 - K = 16`$ bit meno significativi rappresentano lo scostamento $`\delta = M - x_i \in [-\frac{1}{2N_T}, +\frac{1}{2N_T})`$.
 
-2. **Polinomio per il logaritmo ($`\log_2(1 + M)`$):**
-   Sviluppando $`\mathcal{E}_{\log}(x_i + \delta) = \log_2(1 + x_i + \delta) - (x_i + \delta)`$ attorno a $`x_i`$ al primo ordine:
+2. **Tabelle dei coefficienti (`tab_log_c0` e `tab_log_c1`):**
+   Sviluppando $`\mathcal{E}_{\log}(x_i + \delta) = \log_2(1 + x_i + \delta) - (x_i + \delta)`$ attorno al centro $`x_i`$ al primo ordine:
 
-   $`\displaystyle \mathcal{E}_{\log}(x_i + \delta) \approx \underbrace{\big(\log_2(1 + x_i) - x_i\big)}_{c_0^{\log}[i]} + \underbrace{\left(\frac{1}{(1 + x_i)\ln(2)} - 1\right)}_{c_1^{\log}[i]} \cdot \delta`$
+   ```math
+   \mathcal{E}_{\log}(x_i + \delta) \approx \underbrace{\big(\log_2(1 + x_i) - x_i\big)}_{c_0^{\log}[i]} + \underbrace{\left(\frac{1}{(1 + x_i)\ln(2)} - 1\right)}_{c_1^{\log}[i]} \cdot \delta
+   ```
 
-   A runtime si esegue una moltiplicazione e una somma in virgola fissa:
+   Inglobando il bias nella tabella $`c_0`$, a runtime il calcolo di $`L \approx \log_2\vert{}d\vert{} \cdot 2^{23}`$ si esegue con una moltiplicazione e una somma in virgola fissa:
 
-   $`\displaystyle L = I_d + \text{tab\_log\_c0}[i] + \big(\text{tab\_log\_c1}[i] \cdot \delta\big)`$
+   ```math
+   L = I_d + \text{tab\_log\_c0}[i] + \big(\text{tab\_log\_c1}[i] \cdot \delta\big)
+   ```
 
-3. **Polinomio per l'esponenziale ($`2^f`$):**
-   Analogamente, sviluppando $`\mathcal{E}_{\exp}(x_j + \delta_f) = 2^{x_j + \delta_f} - 1 - (x_j + \delta_f)`$ attorno a $`x_j`$:
+#### A2. Ritorno ($`\log_2 \to \text{float}`$): Polinomio a tratti per $`2^f`$
 
-   $`\displaystyle \mathcal{E}_{\exp}(x_j + \delta_f) \approx \underbrace{\big(2^{x_j} - 1 - x_j\big)}_{c_0^{\exp}[j]} + \underbrace{\big(2^{x_j}\ln(2) - 1\big)}_{c_1^{\exp}[j]} \cdot \delta_f`$
+1. **Estrazione di indice ($`j`$) e scostamento ($`\delta_f`$):**
 
-   A runtime ricostruiamo i bit del `float` con:
+   * Dopo la moltiplicazione per $`p`$, dai 23 bit frazionari di $`L_p`$ estraiamo i $`K = 7`$ bit più alti per l'indice $`j`$.
 
-   $`\displaystyle I_{\text{out}} = L_p + \text{tab\_exp\_c0}[j] + \big(\text{tab\_exp\_c1}[j] \cdot \delta_f\big)`$
+   * I restanti $`16`$ bit bassi forniscono lo scostamento dal centro della cella $`\delta_f = f - x_j \in [-\frac{1}{2N_T}, +\frac{1}{2N_T})`$.
+
+2. **Tabelle dei coefficienti (`tab_exp_c0` e `tab_exp_c1`):**
+   Sviluppando $`\mathcal{E}_{\exp}(x_j + \delta_f) = 2^{x_j + \delta_f} - 1 - (x_j + \delta_f)`$ attorno a $`x_j`$:
+
+   ```math
+   \mathcal{E}_{\exp}(x_j + \delta_f) \approx \underbrace{\big(2^{x_j} - 1 - x_j\big)}_{c_0^{\exp}[j]} + \underbrace{\big(2^{x_j}\ln(2) - 1\big)}_{c_1^{\exp}[j]} \cdot \delta_f
+   ```
+
+   Inglobando il bias positivo nella tabella $`c_0`$, a runtime ricostruiamo i bit interi del `float` risultato con:
+
+   ```math
+   I_{\text{out}} = L_p + \text{tab\_exp\_c0}[j] + \big(\text{tab\_exp\_c1}[j] \cdot \delta_f\big)
+   ```
 
 ### Metodo B: Polinomio Cubico Puro senza Tabelle (Stile *FlashAttention-4*)
 
-Questo metodo **non usa alcuna tabella in memoria** e lavora direttamente in virgola mobile (`float`) sfruttando le istruzioni hardware **FMA** ($`a \cdot b + c`$ in un singolo ciclo di clock) e un trucco sui bit chiamato *Magic Number Rounding*.
+Questo metodo **non usa alcuna tabella in memoria** e lavora direttamente in virgola mobile (`float`) sfruttando le istruzioni hardware **FMA** ($`a \cdot b + c`$ in un singolo ciclo di clock) e le manipolazioni sui bit IEEE 754 sia per l'andata sia per il ritorno.
 
-#### 1. Scomposizione di $`x = n + f`$ con il numero magico (`MAGIC`)
+#### B1. Andata (`float` $`\to \log_2\vert{}d\vert{}`$): Polinomio cubico per $`\log_2(1 + M)`$
 
-Per calcolare $`2^x`$ senza tabelle, scomponiamo $`x`$ in una parte intera $`n`$ e una parte frazionaria centrata nell'origine $`f \in [-0.5, 0.5]`$:
+Per calcolare $`\log_2\vert{}d\vert{} = (E - 127) + \log_2(1 + M)`$ senza tabelle:
+
+1. **Estrazione dell'esponente intero $`e`$ e della mantissa normalizzata $`1 + M`$:**
+
+   * Leggendo i bit interi $`I_d`$ del `float` positivo $`\vert{}d\vert{}`$, estraiamo l'esponente reale con uno shift:
+
+     ```math
+     e = (I_d \gg 23) - 127
+     ```
+
+   * Azzerando i bit dell'esponente e impostandoli a $`127`$ (`(I_d & 0x007FFFFF) | 0x3F800000`), otteniamo direttamente il `float` $`m_{\text{norm}} = 1 + M \in [1.0, 2.0)`$.
+
+2. **Centratura dell'intervallo e valutazione del polinomio cubico:**
+   Centriamo $`m_{\text{norm}}`$ attorno al punto medio $`1.5`$ definendo $`f = m_{\text{norm}} - 1.5 = M - 0.5 \in [-0.5, 0.5)`$. Su questo intervallo simmetrico approssimiamo $`\log_2(1.5 + f)`$ con un **polinomio cubico** valutato con lo **schema di Horner** (3 istruzioni FMA):
+
+   ```math
+   \log_2(1.5 + f) \approx p_{\log}(f) = L_0 + f \cdot \Big(L_1 + f \cdot \big(L_2 + f \cdot L_3\big)\Big)
+   ```
+
+   Dove i coefficienti dello sviluppo attorno a $`1.5`$ (o ottimizzati *minimax* su $`[-0.5, 0.5]`$) sono:
+
+   * $`L_0 = \log_2(1.5) \approx 0.58496250`$
+
+   * $`L_1 = \frac{1}{1.5 \ln 2} \approx 0.96179669`$
+
+   * $`L_2 = -\frac{1}{2 \cdot 1.5^2 \ln 2} \approx -0.32059890`$
+
+   * $`L_3 = \frac{1}{3 \cdot 1.5^3 \ln 2} \approx 0.14248840`$
+
+3. **Somma con l'esponente reale:**
+   Convertendo $`e`$ in `float` (o estraendolo tramite sottrazione con numero magico), otteniamo il logaritmo completo in virgola mobile:
+
+   ```math
+   L = e + p_{\log}(f) \approx \log_2\vert{}d\vert{}
+   ```
+
+   *(Nota: nel calcolo di $`\vert{}d\vert{}^p`$, dopo questo passaggio si moltiplica semplicemente in `float`: $`x = p \cdot L`$).*
+
+#### B2. Ritorno ($`\log_2 \to \text{float}`$): Polinomio cubico per $`2^x`$
+
+Dato $`x = p \cdot L`$, per calcolare $`2^x`$ senza tabelle scomponiamo $`x`$ in una parte intera $`n`$ e una parte frazionaria centrata nell'origine $`f \in [-0.5, 0.5]`$:
 
 ```math
 2^x = 2^{n + f} = 2^f \cdot 2^n
 ```
 
-Per estrarre $`n = \text{round}(x)`$ senza usare costose istruzioni di conversione `float -> int`, si somma la costante magica $`\text{MAGIC} = 1.5 \cdot 2^{23} = 12\,582\,912.0\text{f}`$:
+1. **Scomposizione di $`x = n + f`$ con il numero magico (`MAGIC`):**
+   Per estrarre $`n = \text{round}(x)`$ senza usare costose istruzioni di conversione `float -> int`, si somma la costante magica $`\text{MAGIC} = 1.5 \cdot 2^{23} = 12\,582\,912.0\text{f}`$:
 
-1. **Somma magica:** $`t = x + \text{MAGIC}`$.
-   Poiché $`1.5 \cdot 2^{23}`$ ha esponente $`23`$, l'allineamento della virgola mobile spinge i bit interi di $`x`$ esattamente negli ultimi bit della mantissa di $`t`$, arrotondando automaticamente al numero intero più vicino $`n`$.
+   * **Somma magica:** $`t = x + \text{MAGIC}`$. Poiché $`1.5 \cdot 2^{23}`$ ha esponente $`23`$, l'allineamento della virgola mobile spinge i bit interi di $`x`$ negli ultimi bit della mantissa di $`t`$, arrotondando automaticamente all'intero più vicino $`n`$.
 
-2. **Estrazione di $`f`$:** sottraendo nuovamente $`\text{MAGIC}`$ si riottiene $`n`$ in formato `float`, da cui si ricava la parte frazionaria centrata:
+   * **Estrazione di $`f`$:** sottraendo nuovamente $`\text{MAGIC}`$ si riottiene $`n`$ in formato `float`, da cui si ricava la parte frazionaria centrata:
 
-   $`\displaystyle f = x - (t - \text{MAGIC}) \in [-0.5, 0.5]`$
+     $`\displaystyle f = x - (t - \text{MAGIC}) \in [-0.5, 0.5]`$
 
-#### 2. Approssimazione di $`2^f`$ con Polinomio Cubico Minimax
+2. **Approssimazione di $`2^f`$ con Polinomio Cubico Minimax:**
+   Su $`f \in [-0.5, 0.5]`$, la curva $`2^f`$ viene approssimata da un **polinomio di 3° grado** valutato con 3 istruzioni FMA concatenate:
 
-Poiché $`f`$ è confinato in un intervallo simmetrico e stretto ($`[-0.5, 0.5]`$), la curva $`2^f`$ può essere approssimata con altissima precisione da un singolo **polinomio di 3° grado** (cubico), valutato con lo **schema di Horner** tramite 3 istruzioni FMA concatenate:
+   ```math
+   2^f \approx p_{\exp}(f) = 1.0 + f \cdot \Big(P_1 + f \cdot \big(P_2 + f \cdot P_3\big)\Big)
+   ```
 
-```math
-2^f \approx p(f) = 1.0 + f \cdot \Big(P_1 + f \cdot \big(P_2 + f \cdot P_3\big)\Big)
-```
+   Dove i coefficienti ottimizzati (*minimax* a errore relativo minimo, con errore massimo $`\approx 10^{-4}`$) sono:
 
-Dove i coefficienti ottimizzati (*minimax* a errore relativo minimo, con errore massimo $`\approx 10^{-4}`$) sono:
+   * $`P_1 \approx 0.693282902`$ ($`\approx \ln 2`$)
 
-* $`P_1 \approx 0.693282902`$ ($`\approx \ln 2`$)
+   * $`P_2 \approx 0.242210627`$ ($`\approx \frac{(\ln 2)^2}{2}`$)
 
-* $`P_2 \approx 0.242210627`$ ($`\approx \frac{(\ln 2)^2}{2}`$)
+   * $`P_3 \approx 0.055008691`$ ($`\approx \frac{(\ln 2)^3}{6}`$)
 
-* $`P_3 \approx 0.055008691`$ ($`\approx \frac{(\ln 2)^3}{6}`$)
+3. **Reinserimento dell'esponente $`n`$ nei bit del `float`:**
+   Poiché $`f \in [-0.5, 0.5]`$, il risultato $`p_{\exp}(f) \approx 2^f`$ cade sempre in $`[0.707, 1.414]`$, che ha già un esponente valido nel formato IEEE 754. Shiftando i bit bassi di $`t`$ (che contengono $`n`$) di 23 posizioni a sinistra (`t_bits << 23`) e sommandoli ai bit interi di $`p_{\exp}(f)`$, aggiungiamo $`n`$ al campo esponente del `float`:
 
-*(Lo stesso principio si applica al logaritmo $`\log_2(1 + M)`$ centrando la mantissa in $`0.5`$ con $`f = M - 0.5 \in [-0.5, 0.5)`$ e valutando una cubica per $`\log_2(1.5 + f)`$).*
-
-#### 3. Reinserimento dell'esponente $`n`$ nei bit del `float`
-
-Poiché $`f \in [-0.5, 0.5]`$, il risultato del polinomio $`p(f) \approx 2^f`$ cade sempre nell'intervallo $`[0.707, 1.414]`$, che ha già un esponente valido nel formato IEEE 754.
-
-I bit bassi della variabile $`t`$ contengono l'intero con segno $`n`$. Shiftando $`t`$ di 23 posizioni a sinistra (`t_bits << 23`) e sommandolo direttamente ai bit interi di $`p(f)`$, aggiungiamo $`n`$ al campo esponente del `float`:
-
-```math
-I_{\text{out}} = \text{bits}\big(p(f)\big) + (t_{\text{bits}} \ll 23) \implies \text{float}(I_{\text{out}}) = p(f) \cdot 2^n \approx 2^x
-```
+   ```math
+   I_{\text{out}} = \text{bits}\big(p_{\exp}(f)\big) + (t_{\text{bits}} \ll 23) \implies \text{float}(I_{\text{out}}) = p_{\exp}(f) \cdot 2^n \approx 2^x
+   ```
 
 ## 7. Confronto pratico negli esempi numerici
 
