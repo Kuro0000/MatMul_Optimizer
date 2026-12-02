@@ -160,23 +160,23 @@ Consideriamo i parametri del codice: $`K = 7`$, $`N_T = 128`$, $`2^{23} = 8\,388
 
    * L'errore precalcolato in quella cella è:
 
-     $`\displaystyle \text{corr} = \text{round}\big((\log_2(1.503906) - 0.503906) \cdot 2^{23}\big) = \text{round}(0.084962 \cdot 8\,388\,608) = 712\,717`$
+     $`\displaystyle \text{corr} = \text{round}\big((\log_2(1.503906) - 0.503906) \cdot 2^{23}\big) = \text{round}(0.084808 \cdot 8\,388\,608) = 711\,424`$
 
-   * Quindi $`\text{tab\_log}[64] = 712\,717 - 1\,065\,353\,216 = -1\,064\,640\,499`$.
+   * Quindi $`\text{tab\_log}[64] = 711\,424 - 1\,065\,353\,216 = -1\,064\,641\,792`$.
 
 3. **Somma finale e verifica:**
 
-   $`\displaystyle L = I_d + \text{tab\_log}[64] = 1\,086\,324\,736 - 1\,064\,640\,499 = 21\,684\,237`$
+   $`\displaystyle L = I_d + \text{tab\_log}[64] = 1\,086\,324\,736 - 1\,064\,641\,792 = 21\,682\,944`$
 
    Dividendo per $`2^{23}`$ per leggere il risultato reale:
 
-   $`\displaystyle \frac{21\,684\,237}{8\,388\,608} \approx \mathbf{2.584962}`$
+   $`\displaystyle \frac{21\,682\,944}{8\,388\,608} \approx \mathbf{2.584808}`$
 
-   *(Il valore esatto di $`\log_2(6)`$ è $`\mathbf{2.5849625}`$: l'errore è inferiore a $`10^{-6}`$!).*
+   *(Il valore esatto di $`\log_2(6)`$ è $`\mathbf{2.5849625}`$: l'errore è circa $`1.5 \cdot 10^{-4}`$, dovuto alla correzione costante all'interno della cella; il massimo sull'intero intervallo è $`\approx 1.7 \cdot 10^{-3}`$).*
 
 ### Esempio 2: Calcolo completo di $`\vert{}d\vert{}^p`$ con $`d = 6.0`$ e $`p = 0.5`$ (radice quadrata $`\sqrt{6}`$)
 
-Partiamo dal valore $`L = 21\,684\,237`$ appena trovato per $`\log_2(6.0)`$.
+Partiamo dal valore $`L = 21\,682\,944`$ appena trovato per $`\log_2(6.0)`$.
 
 1. **Moltiplicazione in virgola fissa per $`p = 0.5`$:**
 
@@ -184,43 +184,43 @@ Partiamo dal valore $`L = 21\,684\,237`$ appena trovato per $`\log_2(6.0)`$.
 
    * Calcoliamo $`q = \lfloor (L \cdot P) / 2^{32} \rfloor`$:
 
-     $`\displaystyle q = \left\lfloor \frac{21\,684\,237 \cdot 134\,217\,728}{4\,294\,967\,296} \right\rfloor = \lfloor 677\,632.4 \rfloor = 677\,632`$
+     $`\displaystyle q = \left\lfloor \frac{21\,682\,944 \cdot 134\,217\,728}{4\,294\,967\,296} \right\rfloor = \lfloor 677\,592.0 \rfloor = 677\,592`$
 
    * Riportiamo alla scala $`2^{23}`$ moltiplicando per $`16`$:
 
-     $`\displaystyle L_p = 677\,632 \cdot 16 = 10\,842\,112`$
+     $`\displaystyle L_p = 677\,592 \cdot 16 = 10\,841\,472`$
 
-     *(Nota: $`10\,842\,112 / 2^{23} \approx 1.29248`$, che è esattamente $`\frac{1}{2}\log_2(6)`$).*
+     *(Nota: $`10\,841\,472 / 2^{23} \approx 1.29240`$, che approssima $`\frac{1}{2}\log_2(6) \approx 1.29248`$).*
 
 2. **Indice nella tabella `tab_exp`:**
 
    * Estraiamo i $`K = 7`$ bit più alti della parte frazionaria di $`L_p`$ (i bit dal 22 al 16 di $`L_p`$):
 
-     $`\displaystyle j = (10\,842\,112 \gg 16) \ \& \ 127 = 165 \ \& \ 127 = 37`$
+     $`\displaystyle j = (10\,841\,472 \gg 16) \ \& \ 127 = 165 \ \& \ 127 = 37`$
 
    * Il centro della cella $`37`$ è $`x_{37} = \frac{37.5}{128} \approx 0.292969`$.
 
    * La correzione dell'esponenziale in quella cella è:
 
-     $`\displaystyle \text{corr}_{\exp} = \text{round}\big((2^{0.292969} - 1 - 0.292969) \cdot 2^{23}\big) = \text{round}(-0.067799 \cdot 8\,388\,608) = -568\,743`$
+     $`\displaystyle \text{corr}_{\exp} = \text{round}\big((2^{0.292969} - 1 - 0.292969) \cdot 2^{23}\big) = \text{round}(-0.067810 \cdot 8\,388\,608) = -568\,831`$
 
-   * Quindi $`\text{tab\_exp}[37] = -568\,743 + 1\,065\,353\,216 = 1\,064\,784\,473`$.
+   * Quindi $`\text{tab\_exp}[37] = -568\,831 + 1\,065\,353\,216 = 1\,064\,784\,385`$.
 
 3. **Ricostruzione del `float` risultato:**
 
-   $`\displaystyle I_{\text{out}} = L_p + \text{tab\_exp}[37] = 10\,842\,112 + 1\,064\,784\,473 = 1\,075\,626\,585`$
+   $`\displaystyle I_{\text{out}} = L_p + \text{tab\_exp}[37] = 10\,841\,472 + 1\,064\,784\,385 = 1\,075\,625\,857`$
 
-   Interpretando $`1\,075\,626\,585`$ (`0x401CFFFF` circa) come `float` IEEE 754:
+   Interpretando $`1\,075\,625\,857`$ (`0x401CBF81`) come `float` IEEE 754:
 
-   * Esponente: $`\lfloor 1\,075\,626\,585 / 2^{23} \rfloor = 128 \implies 2^{128 - 127} = 2^1`$.
+   * Esponente: $`\lfloor 1\,075\,625\,857 / 2^{23} \rfloor = 128 \implies 2^{128 - 127} = 2^1`$.
 
-   * Mantissa: $`(1\,075\,626\,585 \bmod 2^{23}) / 2^{23} = 1\,884\,761 / 8\,388\,608 \approx 0.224681`$.
+   * Mantissa: $`(1\,075\,625\,857 \bmod 2^{23}) / 2^{23} = 1\,884\,033 / 8\,388\,608 \approx 0.224594`$.
 
    * Valore finale:
 
-     $`\displaystyle y = (1 + 0.224681) \cdot 2^1 \approx \mathbf{2.44936}`$
+     $`\displaystyle y = (1 + 0.224594) \cdot 2^1 \approx \mathbf{2.44919}`$
 
-   *(Il valore esatto di $`\sqrt{6}`$ è $`\mathbf{2.44949}`$: abbiamo ottenuto il risultato corretto fino alla quarta cifra decimale usando solo 3 somme, 1 moltiplicazione intera e 2 letture in tabella).*
+   *(Il valore esatto di $`\sqrt{6}`$ è $`\mathbf{2.44949}`$: l'errore è circa $`3 \cdot 10^{-4}`$, cioè risultato corretto fino alla terza cifra decimale, usando solo 3 somme, 1 moltiplicazione intera e 2 letture in tabella).*
 
 ## 6. Riduzione dell'errore tramite approssimazione polinomiale
 
@@ -255,28 +255,20 @@ f(x_i + \delta) \approx c_0(i) + c_1(i) \cdot \delta
 2. **Polinomio per il logaritmo ($`\log_2(1 + M)`$):**
    Sviluppando $`\mathcal{E}_{\log}(x_i + \delta) = \log_2(1 + x_i + \delta) - (x_i + \delta)`$ attorno a $`x_i`$ al primo ordine:
 
-   ```math
-   \mathcal{E}_{\log}(x_i + \delta) \approx \underbrace{\big(\log_2(1 + x_i) - x_i\big)}_{c_0^{\log}[i]} + \underbrace{\left(\frac{1}{(1 + x_i)\ln(2)} - 1\right)}_{c_1^{\log}[i]} \cdot \delta
-   ```
+   $`\displaystyle \mathcal{E}_{\log}(x_i + \delta) \approx \underbrace{\big(\log_2(1 + x_i) - x_i\big)}_{c_0^{\log}[i]} + \underbrace{\left(\frac{1}{(1 + x_i)\ln(2)} - 1\right)}_{c_1^{\log}[i]} \cdot \delta`$
 
    A runtime si esegue una moltiplicazione e una somma in virgola fissa:
 
-   ```math
-   L = I_d + \text{tab\_log\_c0}[i] + \big(\text{tab\_log\_c1}[i] \cdot \delta\big)
-   ```
+   $`\displaystyle L = I_d + \text{tab\_log\_c0}[i] + \big(\text{tab\_log\_c1}[i] \cdot \delta\big)`$
 
 3. **Polinomio per l'esponenziale ($`2^f`$):**
    Analogamente, sviluppando $`\mathcal{E}_{\exp}(x_j + \delta_f) = 2^{x_j + \delta_f} - 1 - (x_j + \delta_f)`$ attorno a $`x_j`$:
 
-   ```math
-   \mathcal{E}_{\exp}(x_j + \delta_f) \approx \underbrace{\big(2^{x_j} - 1 - x_j\big)}_{c_0^{\exp}[j]} + \underbrace{\big(2^{x_j}\ln(2) - 1\big)}_{c_1^{\exp}[j]} \cdot \delta_f
-   ```
+   $`\displaystyle \mathcal{E}_{\exp}(x_j + \delta_f) \approx \underbrace{\big(2^{x_j} - 1 - x_j\big)}_{c_0^{\exp}[j]} + \underbrace{\big(2^{x_j}\ln(2) - 1\big)}_{c_1^{\exp}[j]} \cdot \delta_f`$
 
    A runtime ricostruiamo i bit del `float` con:
 
-   ```math
-   I_{\text{out}} = L_p + \text{tab\_exp\_c0}[j] + \big(\text{tab\_exp\_c1}[j] \cdot \delta_f\big)
-   ```
+   $`\displaystyle I_{\text{out}} = L_p + \text{tab\_exp\_c0}[j] + \big(\text{tab\_exp\_c1}[j] \cdot \delta_f\big)`$
 
 ### Metodo B: Polinomio Cubico Puro senza Tabelle (Stile *FlashAttention-4*)
 
@@ -297,9 +289,7 @@ Per estrarre $`n = \text{round}(x)`$ senza usare costose istruzioni di conversio
 
 2. **Estrazione di $`f`$:** sottraendo nuovamente $`\text{MAGIC}`$ si riottiene $`n`$ in formato `float`, da cui si ricava la parte frazionaria centrata:
 
-   ```math
-   f = x - (t - \text{MAGIC}) \in [-0.5, 0.5]
-   ```
+   $`\displaystyle f = x - (t - \text{MAGIC}) \in [-0.5, 0.5]`$
 
 #### 2. Approssimazione di $`2^f`$ con Polinomio Cubico Minimax
 
@@ -345,23 +335,19 @@ Dati di partenza: $`d = 6.0 = 1.5 \times 2^2 \implies E = 129`$, $`M = 0.5`$, $`
 
 #### Metodo 1: Solo Tabelle (Grado 0)
 
-* Indice $`i = 64`$, centro $`x_{64} = 0.50390625`$, $`\text{tab\_log}[64] = -1\,064\,640\,499`$:
+* Indice $`i = 64`$, centro $`x_{64} = 0.50390625`$, $`\text{tab\_log}[64] = -1\,064\,641\,792`$:
 
-  ```math
-  L = 1\,086\,324\,736 - 1\,064\,640\,499 = 21\,684\,237 \implies \frac{L}{2^{23}} \approx \mathbf{2.584962}
-  ```
+  $`\displaystyle L = 1\,086\,324\,736 - 1\,064\,641\,792 = 21\,682\,944 \implies \frac{L}{2^{23}} \approx \mathbf{2.584808}`$
 
 #### Metodo 2A: Tabella + Polinomio a tratti (Grado 1)
 
 * Scostamento dal centro: $`\delta = M - x_{64} = 0.50000000 - 0.50390625 = -0.00390625`$.
 
-* Pendenza nella cella $`64`$: $`c_1^{\log}[64] = \frac{1}{1.50390625 \cdot \ln 2} - 1 \approx -0.040776`$.
+* Pendenza nella cella $`64`$: $`c_1^{\log}[64] = \frac{1}{1.50390625 \cdot \ln 2} - 1 \approx -0.040701`$.
 
-* Correzione lineare: $`\text{round}(-0.040776 \cdot (-0.00390625) \cdot 2^{23}) = +1\,336`$:
+* Correzione lineare: $`\text{round}(-0.040701 \cdot (-0.00390625) \cdot 2^{23}) = +1\,334`$:
 
-  ```math
-  L_{\text{polyA}} = 21\,684\,237 + 1\,336 = 21\,685\,573 \implies \frac{L_{\text{polyA}}}{2^{23}} = \mathbf{2.585121}
-  ```
+  $`\displaystyle L_{\text{polyA}} = 21\,682\,944 + 1\,334 = 21\,684\,278 \implies \frac{L_{\text{polyA}}}{2^{23}} \approx \mathbf{2.584967}`$
 
   *(Con grado 2 nella cella si ottiene $`\mathbf{2.58496250}`$, esatto fino all'ultimo bit).*
 
@@ -376,39 +362,35 @@ Dati di partenza: $`d = 6.0 = 1.5 \times 2^2 \implies E = 129`$, $`M = 0.5`$, $`
 2. **Valutazione del polinomio cubico per $`\log_2(1.5 + f)`$ attorno a $`f = 0`$:**
    Sviluppando $`\log_2(1.5 + f) = \log_2(1.5) + \frac{1}{1.5 \ln 2} f - \frac{1}{2 \cdot 1.5^2 \ln 2} f^2 + \frac{1}{3 \cdot 1.5^3 \ln 2} f^3`$:
 
-   ```math
-   p_{\log}(f) \approx 0.58496250 + f \cdot \Big(0.96179669 + f \cdot \big(-0.32059890 + f \cdot 0.14248840\big)\Big)
-   ```
+   $`\displaystyle p_{\log}(f) \approx 0.58496250 + f \cdot \Big(0.96179669 + f \cdot \big(-0.32059890 + f \cdot 0.14248840\big)\Big)`$
 
    Con $`f = 0.0`$, il polinomio restituisce direttamente il termine noto $`0.58496250`$.
 
 3. **Somma con l'esponente intero:**
 
-   ```math
-   \log_2(6.0) \approx 2 + 0.58496250 = \mathbf{2.58496250}
-   ```
+   $`\displaystyle \log_2(6.0) \approx 2 + 0.58496250 = \mathbf{2.58496250}`$
 
-   *(Errore massimo su tutto l'intervallo $`[0, 1)`$ inferiore a $`5 \cdot 10^{-5}`$, senza alcun accesso alla memoria).*
+   *(Con questo sviluppo di Taylor l'errore massimo su tutto l'intervallo $`[0, 1)`$ è $`\approx 6 \cdot 10^{-3}`$, agli estremi; con coefficienti minimax scende a $`\approx 6 \cdot 10^{-4}`$. In entrambi i casi senza alcun accesso alla memoria).*
 
 ### Esempio 2: Calcolo completo di $`\sqrt{6}`$ tramite $`2^x`$ con $`x = 0.5 \cdot \log_2(6) \approx 1.29248125`$ (Valore esatto: $`2.4494897`$)
 
 #### Metodo 1: Solo Tabelle (Grado 0)
 
-* Con $`L_p = 10\,842\,112`$, indice $`j = 37`$, $`\text{tab\_exp}[37] = 1\,064\,784\,473`$:
+* Con $`L_p = 10\,841\,472`$, indice $`j = 37`$, $`\text{tab\_exp}[37] = 1\,064\,784\,385`$:
 
-  ```math
-  I_{\text{out}} = 10\,842\,112 + 1\,064\,784\,473 = 1\,075\,626\,585 \implies y \approx \mathbf{2.44936}
-  ```
+  $`\displaystyle I_{\text{out}} = 10\,841\,472 + 1\,064\,784\,385 = 1\,075\,625\,857 \implies y \approx \mathbf{2.44919}`$
 
 #### Metodo 2A: Tabella + Polinomio a tratti (Grado 1)
 
-* Scostamento dal centro $`x_{37} = 0.29296875`$: $`\delta_f = 0.29248047 - 0.29296875 = -0.00048828`$.
+* Partendo da $`L_{\text{polyA}} = 21\,684\,278`$ (Esempio 1): $`L_p = \lfloor 21\,684\,278 \cdot 134\,217\,728 / 2^{32} \rfloor \cdot 16 = 677\,633 \cdot 16 = 10\,842\,128`$, indice $`j = 37`$.
 
-* Correzione lineare: $`\text{round}((-0.150785) \cdot (-0.00048828) \cdot 2^{23}) = +618`$:
+* Scostamento dal centro $`x_{37} = 0.29296875`$: $`\delta_f = 0.29248238 - 0.29296875 = -0.00048637`$.
 
-  ```math
-  I_{\text{out\_polyA}} = 1\,075\,626\,585 + 618 = 1\,075\,627\,203 \implies y_{\text{polyA}} \approx \mathbf{2.449509}
-  ```
+* Pendenza nella cella $`37`$: $`c_1^{\exp}[37] = 2^{0.29296875}\ln 2 - 1 \approx -0.150785`$.
+
+* Correzione lineare: $`\text{round}((-0.150785) \cdot (-0.00048637) \cdot 2^{23}) = +615`$:
+
+  $`\displaystyle I_{\text{out\_polyA}} = 10\,842\,128 + 1\,064\,784\,385 + 615 = 1\,075\,627\,128 \implies y_{\text{polyA}} \approx \mathbf{2.449492}`$
 
 #### Metodo 2B: Polinomio Cubico Puro senza Tabelle
 
@@ -422,35 +404,27 @@ Partiamo da $`x = 1.29248125`$:
 
    * Parte frazionaria centrata:
 
-     ```math
-     f = 1.29248125 - (12\,582\,913.0 - 12\,582\,912.0) = 1.29248125 - 1.0 = \mathbf{0.29248125}
-     ```
+     $`\displaystyle f = 1.29248125 - (12\,582\,913.0 - 12\,582\,912.0) = 1.29248125 - 1.0 = \mathbf{0.29248125}`$
 
 2. **Valutazione della cubica con schema di Horner (3 FMA):**
 
-   ```math
-   \begin{aligned} p &= ((P_3 \cdot f + P_2) \cdot f + P_1) \cdot f + 1.0 \\ &= ((0.05500869 \cdot 0.29248125 + 0.24221063) \cdot 0.29248125 + 0.69328290) \cdot 0.29248125 + 1.0 \\ &= (0.25829964 \cdot 0.29248125 + 0.69328290) \cdot 0.29248125 + 1.0 \\ &= 0.76883071 \cdot 0.29248125 + 1.0 = \mathbf{1.22486855} \end{aligned}
-   ```
+   $`\displaystyle \begin{aligned} p &= ((P_3 \cdot f + P_2) \cdot f + P_1) \cdot f + 1.0 \\ &= ((0.05500869 \cdot 0.29248125 + 0.24221063) \cdot 0.29248125 + 0.69328290) \cdot 0.29248125 + 1.0 \\ &= (0.25829964 \cdot 0.29248125 + 0.69328290) \cdot 0.29248125 + 1.0 \\ &= 0.76883071 \cdot 0.29248125 + 1.0 = \mathbf{1.2248686} \end{aligned}`$
 
    *(Nota: il valore esatto di $`2^{0.29248125}`$ è $`1.22474487`$).*
 
 3. **Inserimento dell'esponente $`n = 1`$ nei bit di $`p`$:**
 
-   * Bit di $`p = 1.22486855`$: esponente $`127`$ (`0x3F`), mantissa `0x1CC8B4` $`\implies \text{0x3F9CC8B4}`$.
+   * Bit di $`p = 1.2248686`$: esponente $`127`$ (`0x3F`), mantissa `0x1CC87F` $`\implies \text{0x3F9CC87F}`$.
 
    * Shift di $`t`$: $`\text{0x4B400001} \ll 23 = \text{0x00800000}`$ (aggiunge $`+1`$ al campo esponente).
 
    * Somma intera finale:
 
-     ```math
-     I_{\text{out\_polyB}} = \text{0x3F9CC8B4} + \text{0x00800000} = \text{0x401CC8B4}
-     ```
+     $`\displaystyle I_{\text{out\_polyB}} = \text{0x3F9CC87F} + \text{0x00800000} = \text{0x401CC87F}`$
 
-   * Interpretando $`\text{0x401CC8B4}`$ come `float` (esponente $`128 \implies 2^1`$, mantissa $`0.22486855`$):
+   * Interpretando $`\text{0x401CC87F}`$ come `float` (esponente $`128 \implies 2^1`$, mantissa $`0.2248686`$):
 
-     ```math
-     y_{\text{polyB}} = 1.22486855 \cdot 2^1 = \mathbf{2.449737}
-     ```
+     $`\displaystyle y_{\text{polyB}} = 1.2248686 \cdot 2^1 = \mathbf{2.449737}`$
 
 ## 8. Considerazioni architetturali su CPU: Scalare vs SIMD (Caso d'uso: Distanza di Mitchell)
 
@@ -476,6 +450,6 @@ l'elevamento a potenza $`\vert{}d_k\vert{}^p = 2^{p \cdot \log_2\vert{}d_k\vert{
 
 | Metodo | Accessi in memoria (Tabella) | Operazioni aritmetiche | Precisione tipica (`float` 32-bit) | Comportamento su CPU (Scalare vs SIMD) | 
 | ----- | ----- | ----- | ----- | ----- | 
-| **1. Solo Tabelle (Grado 0)** | 1 lookup (`512 B`–`1 KB`) | Solo somme/shift interi | $`\sim 13\text{–}14`$ bit ($`\text{err} \approx 10^{-3}`$) | Ottimo in **scalare**; penalizzato in **SIMD** dal *gather* | 
-| **2A. Tabella + Polinomio (Grado 1)** | 1 lookup (`1 KB`–`2 KB`) | 1 `MUL` + 1 `ADD` interi | $`\sim 20\text{–}21`$ bit ($`\text{err} \approx 10^{-6}`$) | Alta precisione in **scalare**; penalizzato in **SIMD** dal *gather* | 
-| **2B. Polinomio Cubico Puro (FA4)** | **0 (nessuna tabella)** | **3 FMA + 3 somme/shift** | $`\sim 14\text{–}15`$ bit ($`\text{err} \approx 10^{-4}`$) | **Ideale per SIMD (AVX2 / AVX-512 / NEON)**: vettorizzazione pura senza accessi in memoria | 
+| **1. Solo Tabelle (Grado 0)** | 1 lookup (`512 B`–`1 KB`) | Solo somme/shift interi | $`\sim 9\text{–}10`$ bit ($`\text{err} \approx 1.7 \cdot 10^{-3}`$) | Ottimo in **scalare**; penalizzato in **SIMD** dal *gather* | 
+| **2A. Tabella + Polinomio (Grado 1)** | 1 lookup (`1 KB`–`2 KB`) | 1 `MUL` + 1 `ADD` interi | $`\sim 16\text{–}17`$ bit ($`\text{err} \approx 10^{-5}`$) | Alta precisione in **scalare**; penalizzato in **SIMD** dal *gather* | 
+| **2B. Polinomio Cubico Puro (FA4)** | **0 (nessuna tabella)** | **3 FMA + 3 somme/shift** | $`\sim 13`$ bit ($`\text{err} \approx 10^{-4}`$ per l'esponenziale; $`\approx 6 \cdot 10^{-4}`$ per il logaritmo con cubica minimax) | **Ideale per SIMD (AVX2 / AVX-512 / NEON)**: vettorizzazione pura senza accessi in memoria |
