@@ -255,15 +255,11 @@ f(x_i + \delta) \approx c_0(i) + c_1(i) \cdot \delta
 2. **Tabelle dei coefficienti (`tab_log_c0` e `tab_log_c1`):**
    Sviluppando $`\mathcal{E}_{\log}(x_i + \delta) = \log_2(1 + x_i + \delta) - (x_i + \delta)`$ attorno al centro $`x_i`$ al primo ordine:
 
-   ```math
-   \mathcal{E}_{\log}(x_i + \delta) \approx \underbrace{\big(\log_2(1 + x_i) - x_i\big)}_{c_0^{\log}[i]} + \underbrace{\left(\frac{1}{(1 + x_i)\ln(2)} - 1\right)}_{c_1^{\log}[i]} \cdot \delta
-   ```
+   $`\displaystyle \mathcal{E}_{\log}(x_i + \delta) \approx \underbrace{\big(\log_2(1 + x_i) - x_i\big)}_{c_0^{\log}[i]} + \underbrace{\left(\frac{1}{(1 + x_i)\ln(2)} - 1\right)}_{c_1^{\log}[i]} \cdot \delta`$
 
    Inglobando il bias nella tabella $`c_0`$, a runtime il calcolo di $`L \approx \log_2\vert{}d\vert{} \cdot 2^{23}`$ si esegue con una moltiplicazione e una somma in virgola fissa:
 
-   ```math
-   L = I_d + \text{tab\_log\_c0}[i] + \big(\text{tab\_log\_c1}[i] \cdot \delta\big)
-   ```
+   $`\displaystyle L = I_d + \text{tab\_log\_c0}[i] + \big(\text{tab\_log\_c1}[i] \cdot \delta\big)`$
 
 #### A2. Ritorno ($`\log_2 \to \text{float}`$): Polinomio a tratti per $`2^f`$
 
@@ -276,15 +272,11 @@ f(x_i + \delta) \approx c_0(i) + c_1(i) \cdot \delta
 2. **Tabelle dei coefficienti (`tab_exp_c0` e `tab_exp_c1`):**
    Sviluppando $`\mathcal{E}_{\exp}(x_j + \delta_f) = 2^{x_j + \delta_f} - 1 - (x_j + \delta_f)`$ attorno a $`x_j`$:
 
-   ```math
-   \mathcal{E}_{\exp}(x_j + \delta_f) \approx \underbrace{\big(2^{x_j} - 1 - x_j\big)}_{c_0^{\exp}[j]} + \underbrace{\big(2^{x_j}\ln(2) - 1\big)}_{c_1^{\exp}[j]} \cdot \delta_f
-   ```
+   $`\displaystyle \mathcal{E}_{\exp}(x_j + \delta_f) \approx \underbrace{\big(2^{x_j} - 1 - x_j\big)}_{c_0^{\exp}[j]} + \underbrace{\big(2^{x_j}\ln(2) - 1\big)}_{c_1^{\exp}[j]} \cdot \delta_f`$
 
    Inglobando il bias positivo nella tabella $`c_0`$, a runtime ricostruiamo i bit interi del `float` risultato con:
 
-   ```math
-   I_{\text{out}} = L_p + \text{tab\_exp\_c0}[j] + \big(\text{tab\_exp\_c1}[j] \cdot \delta_f\big)
-   ```
+   $`\displaystyle I_{\text{out}} = L_p + \text{tab\_exp\_c0}[j] + \big(\text{tab\_exp\_c1}[j] \cdot \delta_f\big)`$
 
 ### Metodo B: Polinomio Cubico Puro senza Tabelle (Stile *FlashAttention-4*)
 
@@ -298,18 +290,14 @@ Per calcolare $`\log_2\vert{}d\vert{} = (E - 127) + \log_2(1 + M)`$ senza tabell
 
    * Leggendo i bit interi $`I_d`$ del `float` positivo $`\vert{}d\vert{}`$, estraiamo l'esponente reale con uno shift:
 
-     ```math
-     e = (I_d \gg 23) - 127
-     ```
+     $`\displaystyle e = (I_d \gg 23) - 127`$
 
    * Azzerando i bit dell'esponente e impostandoli a $`127`$ (`(I_d & 0x007FFFFF) | 0x3F800000`), otteniamo direttamente il `float` $`m_{\text{norm}} = 1 + M \in [1.0, 2.0)`$.
 
 2. **Centratura dell'intervallo e valutazione del polinomio cubico:**
    Centriamo $`m_{\text{norm}}`$ attorno al punto medio $`1.5`$ definendo $`f = m_{\text{norm}} - 1.5 = M - 0.5 \in [-0.5, 0.5)`$. Su questo intervallo simmetrico approssimiamo $`\log_2(1.5 + f)`$ con un **polinomio cubico** valutato con lo **schema di Horner** (3 istruzioni FMA):
 
-   ```math
-   \log_2(1.5 + f) \approx p_{\log}(f) = L_0 + f \cdot \Big(L_1 + f \cdot \big(L_2 + f \cdot L_3\big)\Big)
-   ```
+   $`\displaystyle \log_2(1.5 + f) \approx p_{\log}(f) = L_0 + f \cdot \Big(L_1 + f \cdot \big(L_2 + f \cdot L_3\big)\Big)`$
 
    Dove i coefficienti dello sviluppo attorno a $`1.5`$ (o ottimizzati *minimax* su $`[-0.5, 0.5]`$) sono:
 
@@ -324,9 +312,7 @@ Per calcolare $`\log_2\vert{}d\vert{} = (E - 127) + \log_2(1 + M)`$ senza tabell
 3. **Somma con l'esponente reale:**
    Convertendo $`e`$ in `float` (o estraendolo tramite sottrazione con numero magico), otteniamo il logaritmo completo in virgola mobile:
 
-   ```math
-   L = e + p_{\log}(f) \approx \log_2\vert{}d\vert{}
-   ```
+   $`\displaystyle L = e + p_{\log}(f) \approx \log_2\vert{}d\vert{}`$
 
    *(Nota: nel calcolo di $`\vert{}d\vert{}^p`$, dopo questo passaggio si moltiplica semplicemente in `float`: $`x = p \cdot L`$).*
 
@@ -350,9 +336,7 @@ Dato $`x = p \cdot L`$, per calcolare $`2^x`$ senza tabelle scomponiamo $`x`$ in
 2. **Approssimazione di $`2^f`$ con Polinomio Cubico Minimax:**
    Su $`f \in [-0.5, 0.5]`$, la curva $`2^f`$ viene approssimata da un **polinomio di 3° grado** valutato con 3 istruzioni FMA concatenate:
 
-   ```math
-   2^f \approx p_{\exp}(f) = 1.0 + f \cdot \Big(P_1 + f \cdot \big(P_2 + f \cdot P_3\big)\Big)
-   ```
+   $`\displaystyle 2^f \approx p_{\exp}(f) = 1.0 + f \cdot \Big(P_1 + f \cdot \big(P_2 + f \cdot P_3\big)\Big)`$
 
    Dove i coefficienti ottimizzati (*minimax* a errore relativo minimo, con errore massimo $`\approx 10^{-4}`$) sono:
 
@@ -365,9 +349,7 @@ Dato $`x = p \cdot L`$, per calcolare $`2^x`$ senza tabelle scomponiamo $`x`$ in
 3. **Reinserimento dell'esponente $`n`$ nei bit del `float`:**
    Poiché $`f \in [-0.5, 0.5]`$, il risultato $`p_{\exp}(f) \approx 2^f`$ cade sempre in $`[0.707, 1.414]`$, che ha già un esponente valido nel formato IEEE 754. Shiftando i bit bassi di $`t`$ (che contengono $`n`$) di 23 posizioni a sinistra (`t_bits << 23`) e sommandoli ai bit interi di $`p_{\exp}(f)`$, aggiungiamo $`n`$ al campo esponente del `float`:
 
-   ```math
-   I_{\text{out}} = \text{bits}\big(p_{\exp}(f)\big) + (t_{\text{bits}} \ll 23) \implies \text{float}(I_{\text{out}}) = p_{\exp}(f) \cdot 2^n \approx 2^x
-   ```
+   $`\displaystyle I_{\text{out}} = \text{bits}\big(p_{\exp}(f)\big) + (t_{\text{bits}} \ll 23) \implies \text{float}(I_{\text{out}}) = p_{\exp}(f) \cdot 2^n \approx 2^x`$
 
 ## 7. Confronto pratico negli esempi numerici
 
