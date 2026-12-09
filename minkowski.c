@@ -85,25 +85,44 @@ static void minkowski_cpu(const float *A, const float *B, float *C, int N, int M
 }
 
 static inline __m256 pow_SIMD (__m256 val, float p){
-    __m256 p_reg =_mm256_set1_epi32(p);
+    __m256 p_reg =_mm256_set1_ps(p);
+    __m256i val_i = _mm256_castps_si256(val);
+    __m256i mask = _mm256_set1_epi32(0x7FFFFFFF);
+    __m256i bias = _mm256_set1_epi32(BIAS_32);
 
-    return _mm256_mul_epu32(val,p_reg );
+    val_i = _mm256_and_si256(val_i, mask);
+    val_i = _mm256_sub_epi32(val_i, bias);
+    val = _mm256_cvtepu32_ps(val_i);
+    val = _mm256_mul_ps(val, p_reg);
+    val_i = _mm256_cvttps_epi32(val);
+    return _mm256_castsi256_ps(val_i);
 }
+static inline __m256 inverse_pow_SIMD (__m256 val, float p){
+    __m256 p_reg =_mm256_set1_ps(1/p);
+    __m256i val_i = _mm256_castps_si256(val);
+    __m256i mask = _mm256_set1_epi32(0x7FFFFFFF);
+    __m256i bias = _mm256_set1_epi32(BIAS_32);
 
+    val_i = _mm256_and_si256(val_i, mask);
+    val_i = _mm256_sub_epi32(val_i, bias);
+    val = _mm256_cvtepu32_ps(val_i);
+    val = _mm256_mul_ps(val, p_reg);
+    val_i = _mm256_cvttps_epi32(val);
+    return _mm256_castsi256_ps(val_i);
+}
 static inline void minkowski_SIMD( const float *A, const float *B, float *C, int N, int M, int D, float p){
     __m256 tempA;
     __m256 tempB;
     __m256 acc;
     float acc_2;
-    __m256 mask = _mm256_set1_epi32(0x7FFFFFFF);
    for (int i = 0; i < N; i++){
         for (int j = 0; j < M; j++) {
             acc_2 = 0;
             for (int k = 0;k<D; k += DATA_SIZE){
-                tempA =_mm256_load_ps(A + D * i  + k);
+                tempA =_mm256_loadu_ps(A + D * i  + k);
                 tempB = _mm256_load_ps(B + j * D +k);
                 acc = _mm256_sub_ps(tempA, tempB);
-                acc = _mm256_and_ps(tempA, tempB);
+                acc = pow_SIMD(acc, p);
                 // 1. Estrae i 128 bit alti (4 float) e li somma ai 128 bit bassi (4 float)
                 __m128 vlow  = _mm256_castps256_ps128(acc);
                 __m128 vhigh = _mm256_extractf128_ps(acc, 1); // 1 indica la metà superiore
@@ -122,7 +141,7 @@ static inline void minkowski_SIMD( const float *A, const float *B, float *C, int
                 // 4. Estrae il float finale dal registro XMM
                 acc_2 += _mm_cvtss_f32(sums);
             }
-
+           C[i * M + j] = powf(acc_2, 1/p);
         }
     }
 }
@@ -314,7 +333,7 @@ int main(int argc, char **argv) {
 
     double t0, t_cpu, t_cpu_tab, t_cpu_pol, t_simd;
     double avg_t_cpu = 0, avg_t_cpu_tab = 0, avg_t_cpu_pol = 0, avg_t_simd = 0;
-    double e_cpu_tab = 0, e_cpu_pol = 0;
+    double e_cpu_tab = 0, e_cpu_pol = 0, e_simd = 0;
     double avg_e_cpu_tab = 0, avg_e_cpu_pol = 0;
 
     srand(42);
@@ -338,20 +357,21 @@ int main(int argc, char **argv) {
 
 
         // ---------------- SIMD ----------------
-        /*t0 = cpuSecond();
-        minkowski_simd(A, B, C_simd, N, M, D, p);
-        t_simd = cpuSecond() - t0;*/
+        t0 = cpuSecond();
+        minkowski_SIMD(A, B, C_simd, N, M, D, p);
+        t_simd = cpuSecond() - t0;
 
 
-        // ---------------- Risultati ----------------        
+        // ---------------- Risultati ----------------
 
         accuratezza(C_trc_tab, C_cpu, N, M, &e_cpu_tab);
         accuratezza(C_trc_pol, C_cpu, N, M, &e_cpu_pol);
 
+        accuratezza(C_simd, C_cpu, N, M, &e_simd);
         avg_t_cpu += t_cpu;
         avg_t_cpu_tab += t_cpu_tab;
         avg_t_cpu_pol += t_cpu_pol;
-        //avg_t_simd += t_simd;
+        avg_t_simd += t_simd;
 
         avg_e_cpu_tab += e_cpu_tab;
         avg_e_cpu_pol += e_cpu_pol;
@@ -362,13 +382,13 @@ int main(int argc, char **argv) {
         printf("CPU standard %f %f %lf\n", t_cpu, termini / t_cpu / 1e9, 0.0);
         printf("CPU tabelle %f %f %lf\n", t_cpu_tab, termini / t_cpu_tab / 1e9, e_cpu_tab);
         printf("CPU polinomiale %f %f %lf\n", t_cpu_pol, termini / t_cpu_pol / 1e9, e_cpu_pol);
-        //printf("SIMD %f %f %lf\n", t_simd, termini / t_cpu_pol / 1e9, e_simd);
+        printf("SIMD %f %f %lf\n", t_simd, termini / t_cpu_pol / 1e9, e_simd);
     }
 
     avg_t_cpu /= reps;
     avg_t_cpu_tab /= reps;
     avg_t_cpu_pol /= reps;
-    //avg_t_simd /= reps;
+    avg_t_simd /= reps;
 
     avg_e_cpu_tab /= reps;
     avg_e_cpu_pol /= reps;
@@ -377,8 +397,8 @@ int main(int argc, char **argv) {
     printf("\n");
     printf("CPU con tabelle:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_cpu_tab);
     printf("CPU polinomiale:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_cpu_pol);
-    //printf("SIMD:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_simd);
-   
+    printf("SIMD:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_simd);
+
 
     free(A); free(B); free(C_cpu); free(C_trc_tab); free(C_trc_pol); free(C_simd); free(nn_ref); free(nn);
     return 0;
