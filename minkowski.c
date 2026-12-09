@@ -1,35 +1,14 @@
-// Matrice delle distanze di Minkowski su CPU e GPU, con e senza il trucco dei bit IEEE 754
+// Matrice delle distanze di Minkowski su CPU, con e senza il trucco dei bit IEEE 754
 //
 //     C[i][j] = somma_k |A[i][k] - B[j][k]|^p        A: N query x D feature, B: M punti x D feature
 //
 // E' la distanza L_p elevata alla p, usata per k-NN e clustering con p frazionario (per il k-NN
 // la radice 1/p finale non serve, perche' non cambia l'ordine dei vicini).
 // La struttura e' quella della moltiplicazione tra matrici C = A * B^T, in cui il prodotto
-// diventa |a - b|^p. Sulla GPU ogni termine costa due istruzioni della SFU (log2 ed exp2), e la
-// SFU completa solo 16 operazioni per ciclo per SM: e' lei il collo di bottiglia.
+// diventa |a - b|^p.
 //
-// Quattro versioni:
-//   CPU standard  powf, sequenziale: la baseline
-//   CPU trucco    la potenza calcolata con il trucco dei bit
-//   GPU SFU       tiling in shared memory, __powf: la potenza la calcola la SFU
-//   GPU ibrido    come la SFU, ma QUOTA termini su 8 con il trucco dei bit, che lavora sulla
-//                 pipeline intera: SFU e pipeline intera lavorano in parallelo
-//
-// Compilazione:  nvcc -O3 -arch=sm_75 -ftz=true minkowski.cu -o minkowski
-//   -ftz=true (flush to zero) fa azzerare i subnormali alla GPU. Senza, __powf non costa 3
-//   istruzioni ma circa 12, perche' il compilatore aggiunge i controlli sui subnormali prima di
-//   ogni istruzione della SFU: e' il costo dei subnormali visto nel capitolo sul floating point.
-//   Il programma avvisa se il flag manca. Non tocca la parte CPU, compilata dal compilatore host.
-//   Con -DQUOTA=n si sceglie quanti termini su 8 usano il trucco (default 2, da 0 a 8).
-//   Con -DPAD=0 si toglie il padding e si vede il bank conflict a 32 vie su Bs[tx][k].
-// Uso:           ./minkowski [N] [M] [D] [p] [cpu] [reps]     default: 1024 1024 256 0.5 1 7
-//                N, M, D multipli di 32; 0 < p < 8
-//                cpu = 0 salta la CPU: il riferimento per l'errore diventa la GPU SFU
-//                reps = 1 lancia ogni kernel una sola volta, per Nsight Compute:
-//                ncu --set full -k regex:minkowski -o minkowski ./minkowski 1024 1024 256 0.5 0 1
-// In Nsight Compute (Compute Workload Analysis): con la versione SFU la pipeline piu' usata e' la
-// XU, cioe' la SFU; con l'ibrido lavorano insieme la XU e la ALU (interi). Nella tabella Shared
-// Memory i bank conflict devono restare vicini a zero grazie a padding e tabelle replicate.
+// Uso:           ./minkowski [N] [M] [D] [p] [reps]     default: 1024 1024 256 0.5 7
+//                N, M, D multipli di 32
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +23,18 @@
 #define BIAS_32 ((int32_t)127 << 23)
 #define LP_MIN (-126 * (1 << 23))   // p * log2|d| limitato a -126: sotto, |d|^p e' ~0
 #define REPS_MAX 32
+
+// log2(1.5+f) ~ L0 + f(L1 + f(L2 + f L3)),  f in [-0.5,0.5]   (err. max assoluto 6.4e-4)
+#define L0  0.585576082f
+#define L1  0.960437824f
+#define L2 -0.339755860f
+#define L3  0.158248703f
+// 2^f ~ E0 + f(E1 + f(E2 + f E3)),           f in [-0.5,0.5]   (err. max relativo 7.5e-5)
+#define E0  0.999928074f
+#define E1  0.693260985f
+#define E2  0.242611122f
+#define E3  0.0551716691f
+#define MAGIC 12582912.0f                      // 1.5 * 2^23
 
 double cpuSecond() {
     struct timespec ts;
@@ -82,18 +73,14 @@ static void minkowski_cpu(const float *A, const float *B, float *C, int N, int M
             float acc = 0.0f;
             for (int k = 0; k < D; k++)
                 acc += powf(fabsf(A[i * D + k] - B[j * D + k]), p);
-            C[i * M + j] = powf(acc, 1/p);;
+            C[i * M + j] = powf(acc, 1/p);
         }
 }
 
-// |d|^p con il trucco dei bit, in tre passi:
-//  1. log2|d|: i bit del float letti come intero, meno il BIAS, piu' la correzione (tabella log)
-//  2. per p: moltiplicazione in virgola fissa. Con P = p * 2^28, i 32 bit alti del prodotto a
-//     64 bit L * P valgono p * L / 16, quindi si moltiplica per 16
-//  3. exp2: l'intero torna a essere i bit di un float, piu' la correzione (tabella exp)
-// Valida per 0 < p < 8 e |d|^p rappresentabile in float; con |d| = 0 il risultato e' ~0
-// (al piu' 2^-126), grazie al limite LP_MIN.
-static inline float pow_trucco_cpu(float d, float p) {
+// ---------------------------------------------------------------------------
+// CPU con tabelle
+// ---------------------------------------------------------------------------
+static inline float pow_cpu_tab(float d, float p) {
     int32_t b;
     memcpy(&b, &d, sizeof b);
     b &= 0x7FFFFFFF;                                              // bit di |d|
@@ -106,7 +93,7 @@ static inline float pow_trucco_cpu(float d, float p) {
     return y;
 }
 
-static inline float inverse_pow_trucco_cpu(float d, float p) {
+static inline float inverse_pow_cpu_tab(float d, float p) {
     int32_t b;
     memcpy(&b, &d, sizeof b);
     b &= 0x7FFFFFFF;                                              // bit di |d|
@@ -119,13 +106,107 @@ static inline float inverse_pow_trucco_cpu(float d, float p) {
     return y;
 }
 
-static void minkowski_cpu_trucco(const float *A, const float *B, float *C, int N, int M, int D, float p) {
+static void minkowski_cpu_tabelle(const float *A, const float *B, float *C, int N, int M, int D, float p) {
     for (int i = 0; i < N; i++)
         for (int j = 0; j < M; j++) {
             float acc = 0.0f;
             for (int k = 0; k < D; k++)
-                acc += pow_trucco_cpu(A[i * D + k] - B[j * D + k], p);
-            C[i * M + j] = inverse_pow_trucco_cpu(acc, p);
+                acc += pow_cpu_tab(A[i * D + k] - B[j * D + k], p);
+            C[i * M + j] = inverse_pow_cpu_tab(acc, p);
+        }
+}
+
+
+// ---------------------------------------------------------------------------
+// CPU polinomiale
+// ---------------------------------------------------------------------------
+
+/*static inline float log2_poly(float d) {
+    uint32_t b;
+    d = fabsf(d);
+    memcpy(&b, &d, sizeof b);
+    int32_t  e  = (int32_t)(b >> 23) - 127;                  // parte intera
+    uint32_t mb = (b & 0x007FFFFFu) | 0x3F800000u;           // 1+M in [1,2)
+    float m;
+    memcpy(&m, &mb, sizeof m);
+    float f = m - 1.5f;
+    float q = fmaf(fmaf(fmaf(L3, f, L2), f, L1), f, L0);     // 3 FMA
+    return (float)e + q;
+}
+
+static inline float exp2_poly(float x) {
+    if (x < -125.0f) x = -125.0f;                            // evita esponente <= 0
+    if (x >  126.0f) x =  126.0f;
+    float t = x + MAGIC;                                     // arrotonda x a n
+    float f = x - (t - MAGIC);                               // f in [-0.5,0.5]
+    float q = fmaf(fmaf(fmaf(E3, f, E2), f, E1), f, E0);     // 3 FMA
+    uint32_t tb, qb;
+    memcpy(&tb, &t, sizeof tb);
+    memcpy(&qb, &q, sizeof qb);
+    qb += tb << 23;                                          // somma n all'esponente
+    memcpy(&q, &qb, sizeof q);
+    return q;
+}*/
+
+static inline float pow_cpu_pol(float d, float p) {
+    uint32_t b;
+    d = fabsf(d);
+    memcpy(&b, &d, sizeof b);
+    int32_t  e  = (int32_t)(b >> 23) - 127;                  // parte intera
+    uint32_t mb = (b & 0x007FFFFFu) | 0x3F800000u;           // 1+M in [1,2)
+    float m;
+    memcpy(&m, &mb, sizeof m);
+    float f = m - 1.5f;
+    float q = fmaf(fmaf(fmaf(L3, f, L2), f, L1), f, L0);     // 3 FMA
+
+    float x = ((float)e + q) * p;
+
+    if (x < -125.0f) x = -125.0f;                            // evita esponente <= 0
+    if (x >  126.0f) x =  126.0f;
+    float t = x + MAGIC;                                     // arrotonda x a n
+    f = x - (t - MAGIC);                               // f in [-0.5,0.5]
+    q = fmaf(fmaf(fmaf(E3, f, E2), f, E1), f, E0);     // 3 FMA
+    uint32_t tb, qb;
+    memcpy(&tb, &t, sizeof tb);
+    memcpy(&qb, &q, sizeof qb);
+    qb += tb << 23;                                          // somma n all'esponente
+    memcpy(&q, &qb, sizeof q);
+
+    return q;
+}
+
+static inline float inverse_pow_cpu_pol(float d, float p) {
+    uint32_t b;
+    d = fabsf(d);
+    memcpy(&b, &d, sizeof b);
+    int32_t  e  = (int32_t)(b >> 23) - 127;                  // parte intera
+    uint32_t mb = (b & 0x007FFFFFu) | 0x3F800000u;           // 1+M in [1,2)
+    float m;
+    memcpy(&m, &mb, sizeof m);
+    float f = m - 1.5f;
+    float q = fmaf(fmaf(fmaf(L3, f, L2), f, L1), f, L0);     // 3 FMA
+    float x = ((float)e + q) / p;
+
+    if (x < -125.0f) x = -125.0f;                            // evita esponente <= 0
+    if (x >  126.0f) x =  126.0f;
+    float t = x + MAGIC;                                     // arrotonda x a n
+    f = x - (t - MAGIC);                               // f in [-0.5,0.5]
+    q = fmaf(fmaf(fmaf(E3, f, E2), f, E1), f, E0);     // 3 FMA
+    uint32_t tb, qb;
+    memcpy(&tb, &t, sizeof tb);
+    memcpy(&qb, &q, sizeof qb);
+    qb += tb << 23;                                          // somma n all'esponente
+    memcpy(&q, &qb, sizeof q);
+    return q;
+}
+
+static void minkowski_cpu_polinomiale(const float *A, const float *B, float *C, int N, int M, int D, float p) {
+    for (int i = 0; i < N; i++)
+        for (int j = 0; j < M; j++) {
+            float acc = 0.0f;
+            for (int k = 0; k < D; k++)
+                acc += pow_cpu_pol(A[i * D + k] - B[j * D + k], p);
+            C[i * M + j] = inverse_pow_cpu_pol(acc, p);
         }
 }
 
@@ -138,8 +219,7 @@ static int cmp_double(const void *a, const void *b) {
 }
 
 // Errore relativo massimo rispetto al riferimento e percentuale di query con lo stesso vicino
-static void accuratezza(const float *C, const float *ref, int N, int M,
-                        double *emax) {
+static void accuratezza(const float *C, const float *ref, int N, int M, double *emax) {
     double e = 0;
     for (size_t x = 0; x < (size_t)N * M; x++) {
         double diff = fabs((double)C[x] - ref[x]);
@@ -149,18 +229,12 @@ static void accuratezza(const float *C, const float *ref, int N, int M,
     *emax = e;
 }
 
-static void riga(const char *nome, double t, double t_base, double termini, double emax, double uguali) {
-    char vs[16] = "-";
-    if (t_base > 0) snprintf(vs, sizeof vs, "%.1fx", t_base / t);
-    printf("%-26s %11.3f %11.2f %16s %14.2e %10.1f%%\n", nome, t * 1e3, termini / t / 1e9, vs, emax, uguali);
-}
-
 int main(int argc, char **argv) {
     int N = (argc > 1) ? atoi(argv[1]) : 1024;
     int M = (argc > 2) ? atoi(argv[2]) : 1024;
     int D = (argc > 3) ? atoi(argv[3]) : 256;
     float p = (argc > 4) ? (float)atof(argv[4]) : 0.5f;
-    int reps = (argc > 6) ? atoi(argv[6]) : 7;
+    int reps = (argc > 5) ? atoi(argv[5]) : 7;
     double termini = (double)N * M * D;
 
     if (N <= 0 || M <= 0 || D <= 0) {
@@ -178,46 +252,84 @@ int main(int argc, char **argv) {
     float *A = (float *)malloc(nA * sizeof(float));
     float *B = (float *)malloc(nB * sizeof(float));
     float *C_cpu = (float *)malloc(nC * sizeof(float));
-    float *C_trc = (float *)malloc(nC * sizeof(float));
+    float *C_trc_tab = (float *)malloc(nC * sizeof(float));
+    float *C_trc_pol = (float *)malloc(nC * sizeof(float));
+    float *C_simd = (float *)malloc(nC * sizeof(float));
     int *nn_ref = (int *)malloc(N * sizeof(int)), *nn = (int *)malloc(N * sizeof(int));
-    if (!A || !B || !C_cpu || !C_trc || !nn_ref || !nn) {
+
+    if (!A || !B || !C_cpu || !C_trc_tab || !C_trc_pol || !nn_ref || !C_simd || !nn) {
         printf("Memoria host insufficiente.\n");
         return 1;
     }
+
+    double t0, t_cpu, t_cpu_tab, t_cpu_pol, t_simd;
+    double avg_t_cpu = 0, avg_t_cpu_tab = 0, avg_t_cpu_pol = 0, avg_t_simd = 0;
+    double e_cpu_tab = 0, e_cpu_pol = 0;
+    double avg_e_cpu_tab = 0, avg_e_cpu_pol = 0;
+
     srand(42);
-    for (size_t x = 0; x < nA; x++) A[x] = (float)rand() / ((float)RAND_MAX + 1.0f);   // feature in [0, 1]
-    for (size_t x = 0; x < nB; x++) B[x] = (float)rand() / ((float)RAND_MAX + 1.0f);
 
-    // ---------------- CPU ----------------
-    double t_cpu = 0, t_trc = 0;
-    double t0 = cpuSecond();
-    minkowski_cpu(A, B, C_cpu, N, M, D, p);
-    t_cpu = cpuSecond() - t0;
-    t0 = cpuSecond();
-    minkowski_cpu_trucco(A, B, C_trc, N, M, D, p);
-    t_trc = cpuSecond() - t0;
+    for (int i = 0; i < reps; i++) {
+        for (size_t x = 0; x < nA; x++) A[x] = (float)rand() / ((float)RAND_MAX + 1.0f);   // feature in [0, 1]
+        for (size_t x = 0; x < nB; x++) B[x] = (float)rand() / ((float)RAND_MAX + 1.0f);
 
-    
+        // ---------------- CPU ----------------
+        t0 = cpuSecond();
+        minkowski_cpu(A, B, C_cpu, N, M, D, p);
+        t_cpu = cpuSecond() - t0;
 
-    // ---------------- Risultati ----------------
-    // Riferimento: la CPU standard; senza CPU, la GPU SFU (errore ~1e-6 rispetto a powf)
-    double e_trc = 0;
+        t0 = cpuSecond();
+        minkowski_cpu_tabelle(A, B, C_trc_tab, N, M, D, p);
+        t_cpu_tab = cpuSecond() - t0;
 
-    accuratezza(C_trc, C_cpu, N, M, &e_trc);
+        t0 = cpuSecond();
+        minkowski_cpu_polinomiale(A, B, C_trc_pol, N, M, D, p);
+        t_cpu_pol = cpuSecond() - t0;
 
 
-    printf("%-26s %11s %11s %16s %14s\n", "versione", "tempo [ms]", "Gtermini/s",
+        // ---------------- SIMD ----------------
+        /*t0 = cpuSecond();
+        minkowski_simd(A, B, C_simd, N, M, D, p);
+        t_simd = cpuSecond() - t0;*/
+
+
+        // ---------------- Risultati ----------------        
+
+        accuratezza(C_trc_tab, C_cpu, N, M, &e_cpu_tab);
+        accuratezza(C_trc_pol, C_cpu, N, M, &e_cpu_pol);
+
+        avg_t_cpu += t_cpu;
+        avg_t_cpu_tab += t_cpu_tab;
+        avg_t_cpu_pol += t_cpu_pol;
+        //avg_t_simd += t_simd;
+
+        avg_e_cpu_tab += e_cpu_tab;
+        avg_e_cpu_pol += e_cpu_pol;
+
+        printf("%-26s %11s %11s %16s %14s\n", "versione", "tempo [ms]", "Gtermini/s",
            "vs CPU standard", "err. rel. max");
 
-    printf("CPU standard %f %f %f %lf\n", t_cpu, t_cpu, termini, 0.0);
-    printf("CPU trucco %f %f %f %lf\n", t_trc, t_cpu, termini, e_trc);
+        printf("CPU standard %f %f %lf\n", t_cpu, termini / t_cpu / 1e9, 0.0);
+        printf("CPU tabelle %f %f %lf\n", t_cpu_tab, termini / t_cpu_tab / 1e9, e_cpu_tab);
+        printf("CPU polinomiale %f %f %lf\n", t_cpu_pol, termini / t_cpu_pol / 1e9, e_cpu_pol);
+        //printf("SIMD %f %f %lf\n", t_simd, termini / t_cpu_pol / 1e9, e_simd);
+    }
 
+    avg_t_cpu /= reps;
+    avg_t_cpu_tab /= reps;
+    avg_t_cpu_pol /= reps;
+    //avg_t_simd /= reps;
+
+    avg_e_cpu_tab /= reps;
+    avg_e_cpu_pol /= reps;
 
     
     printf("\n");
-    printf("Trucco su CPU:   %.2fx rispetto a powf\n", t_cpu / t_trc);
+    printf("CPU con tabelle:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_cpu_tab);
+    printf("CPU polinomiale:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_cpu_pol);
+    //printf("SIMD:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_simd);
    
 
-    free(A); free(B); free(C_cpu); free(C_trc); free(nn_ref); free(nn);
+    free(A); free(B); free(C_cpu); free(C_trc_tab); free(C_trc_pol); free(C_simd); free(nn_ref); free(nn);
     return 0;
 }
