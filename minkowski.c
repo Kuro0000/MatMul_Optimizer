@@ -7,7 +7,7 @@
 // La struttura e' quella della moltiplicazione tra matrici C = A * B^T, in cui il prodotto
 // diventa |a - b|^p.
 //
-// Uso:           ./minkowski [N] [M] [D] [p] [reps]     default: 1024 1024 256 0.5 7
+// Uso:           ./minkowski [N] [M] [D] [p] [reps]     default: 1024 1024 256 0.5 3
 //                N, M, D multipli di 32
 
 #include <stdio.h>
@@ -22,7 +22,7 @@
 
 
 #define R_LENGTH 256
-#define  SSE_DATA_LANE 8
+#define SSE_DATA_LANE 8
 #define DATA_SIZE 4
 
 #define K 7                         // bit delle tabelle di correzione: 2^K = 128 voci
@@ -55,8 +55,6 @@ double cpuSecond() {
 //   exp2:  bit(risultato) = Lp + tab_exp[r] = Lp + BIAS + Eexp[r]
 // ---------------------------------------------------------------------------
 static int32_t h_log[NT], h_exp[NT];
-int32_t c_log[NT];
-int32_t c_exp[NT];
 
 static void init_tabelle(void) {
     for (int i = 0; i < NT; i++) {
@@ -64,8 +62,6 @@ static void init_tabelle(void) {
         h_log[i] = (int32_t)lround((log2(1 + x) - x) * (1 << 23)) - BIAS_32;
         h_exp[i] = (int32_t)lround((exp2(x) - 1 - x) * (1 << 23)) + BIAS_32;
     }
-    memcpy(c_log, h_log, sizeof h_log);
-    memcpy(c_exp, h_exp, sizeof h_exp);
 }
 
 // Cella della tabella: i K bit piu' alti della mantissa (o della parte frazionaria del log)
@@ -84,67 +80,6 @@ static void minkowski_cpu(const float *A, const float *B, float *C, int N, int M
         }
 }
 
-static inline __m256 pow_SIMD (__m256 val, float p){
-    __m256 p_reg =_mm256_set1_ps(p);
-    __m256i val_i = _mm256_castps_si256(val);
-    __m256i mask = _mm256_set1_epi32(0x7FFFFFFF);
-    __m256i bias = _mm256_set1_epi32(BIAS_32);
-
-    val_i = _mm256_and_si256(val_i, mask);
-    val_i = _mm256_sub_epi32(val_i, bias);
-    val = _mm256_cvtepu32_ps(val_i);
-    val = _mm256_mul_ps(val, p_reg);
-    val_i = _mm256_cvttps_epi32(val);
-    return _mm256_castsi256_ps(val_i);
-}
-static inline __m256 inverse_pow_SIMD (__m256 val, float p){
-    __m256 p_reg =_mm256_set1_ps(1/p);
-    __m256i val_i = _mm256_castps_si256(val);
-    __m256i mask = _mm256_set1_epi32(0x7FFFFFFF);
-    __m256i bias = _mm256_set1_epi32(BIAS_32);
-
-    val_i = _mm256_and_si256(val_i, mask);
-    val_i = _mm256_sub_epi32(val_i, bias);
-    val = _mm256_cvtepu32_ps(val_i);
-    val = _mm256_mul_ps(val, p_reg);
-    val_i = _mm256_cvttps_epi32(val);
-    return _mm256_castsi256_ps(val_i);
-}
-static inline void minkowski_SIMD( const float *A, const float *B, float *C, int N, int M, int D, float p){
-    __m256 tempA;
-    __m256 tempB;
-    __m256 acc;
-    float acc_2;
-   for (int i = 0; i < N; i++){
-        for (int j = 0; j < M; j++) {
-            acc_2 = 0;
-            for (int k = 0;k<D; k += DATA_SIZE){
-                tempA =_mm256_loadu_ps(A + D * i  + k);
-                tempB = _mm256_load_ps(B + j * D +k);
-                acc = _mm256_sub_ps(tempA, tempB);
-                acc = pow_SIMD(acc, p);
-                // 1. Estrae i 128 bit alti (4 float) e li somma ai 128 bit bassi (4 float)
-                __m128 vlow  = _mm256_castps256_ps128(acc);
-                __m128 vhigh = _mm256_extractf128_ps(acc, 1); // 1 indica la metà superiore
-                vlow = _mm_add_ps(vlow, vhigh);             // Ora abbiamo 4 somme parziali
-
-                // 2. Riduce da 4 float a 2 float
-                // _mm_movehl_ps sposta i 2 float alti nei 2 bassi
-                __m128 shuf = _mm_movehl_ps(vlow, vlow);
-                __m128 sums = _mm_add_ps(vlow, shuf);       // Ora abbiamo 2 somme parziali
-
-                // 3. Riduce da 2 float a 1 float
-                // Sposta il secondo elemento nella prima posizione e somma
-                shuf = _mm_shuffle_ps(sums, sums, _MM_SHUFFLE(1, 1, 1, 1));
-                sums = _mm_add_ss(sums, shuf);              // Somma solo il primo elemento (scalare)
-
-                // 4. Estrae il float finale dal registro XMM
-                acc_2 += _mm_cvtss_f32(sums);
-            }
-           C[i * M + j] = powf(acc_2, 1/p);
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // CPU con tabelle
@@ -279,13 +214,97 @@ static void minkowski_cpu_polinomiale(const float *A, const float *B, float *C, 
         }
 }
 
+
+// ---------------------------------------------------------------------------
+// SIMD
+// ---------------------------------------------------------------------------
+
+static inline __m256 pow_SIMD (__m256 val, float p){
+    __m256 p_reg =_mm256_set1_ps(p);
+    __m256i val_i = _mm256_castps_si256(val);
+    __m256i mask = _mm256_set1_epi32(0x7FFFFFFF);
+    __m256i bias = _mm256_set1_epi32(BIAS_32);
+    __m256i lp_min = _mm256_set1_epi32(LP_MIN);
+
+    val_i = _mm256_and_si256(val_i, mask);
+    val_i = _mm256_sub_epi32(val_i, bias);
+    val = _mm256_cvtepi32_ps(val_i);
+    val = _mm256_mul_ps(val, p_reg);
+    val_i = _mm256_cvtps_epi32(val);
+    val_i = _mm256_max_epi32(val_i, lp_min);
+    val_i = _mm256_add_epi32(val_i, bias);
+    return _mm256_castsi256_ps(val_i);
+}
+
+static inline __m256 inverse_pow_SIMD (__m256 val, float p){
+    __m256 p_reg =_mm256_set1_ps(1/p);
+    __m256i val_i = _mm256_castps_si256(val);
+    __m256i mask = _mm256_set1_epi32(0x7FFFFFFF);
+    __m256i bias = _mm256_set1_epi32(BIAS_32);
+    __m256i lp_min = _mm256_set1_epi32(LP_MIN);
+
+    val_i = _mm256_and_si256(val_i, mask);
+    val_i = _mm256_sub_epi32(val_i, bias);
+    val = _mm256_cvtepi32_ps(val_i);
+    val = _mm256_mul_ps(val, p_reg);
+    val_i = _mm256_cvtps_epi32(val);
+    val_i = _mm256_max_epi32(val_i, lp_min);
+    val_i = _mm256_add_epi32(val_i, bias);
+    return _mm256_castsi256_ps(val_i);
+}
+
+static inline void minkowski_SIMD(const float *A, const float *B, float *C, int N, int M, int D, float p){
+    __m256 tempA;
+    __m256 tempB;
+    __m256 tempD;
+    __m256 accV;
+    float acc;
+
+    for (int i = 0; i < N; i++){
+        for (int j = 0; j < M; j++) {
+            accV = _mm256_setzero_ps();
+            for (int k = 0;k<D; k += SSE_DATA_LANE){
+                tempA =_mm256_loadu_ps(A + D * i  + k);
+                tempB = _mm256_loadu_ps(B + j * D +k);
+                tempD = _mm256_sub_ps(tempA, tempB);
+                tempD = pow_SIMD(tempD, p);
+
+                accV = _mm256_add_ps(accV, tempD);
+            }
+
+            // 1. Estrae i 128 bit alti (4 float) e li somma ai 128 bit bassi (4 float)
+            __m128 vlow  = _mm256_castps256_ps128(accV);
+            __m128 vhigh = _mm256_extractf128_ps(accV, 1); // 1 indica la metà superiore
+            vlow = _mm_add_ps(vlow, vhigh);             // Ora abbiamo 4 somme parziali
+
+            // 2. Riduce da 4 float a 2 float
+            // _mm_movehl_ps sposta i 2 float alti nei 2 bassi
+            __m128 shuf = _mm_movehl_ps(vlow, vlow);
+            __m128 sums = _mm_add_ps(vlow, shuf);       // Ora abbiamo 2 somme parziali
+
+            // 3. Riduce da 2 float a 1 float
+            // Sposta il secondo elemento nella prima posizione e somma
+            shuf = _mm_shuffle_ps(sums, sums, _MM_SHUFFLE(1, 1, 1, 1));
+            sums = _mm_add_ss(sums, shuf);              // Somma solo il primo elemento (scalare)
+
+            // 4. Estrae il float finale dal registro XMM
+            acc = _mm_cvtss_f32(sums);
+
+
+            //C[i * M + j] = powf(acc, 1/p);
+            C[i * M + j] = inverse_pow_cpu_tab(acc, p);
+        }
+    }
+}
+
+
 // ---------------------------------------------------------------------------
 // Misura e accuratezza
 // ---------------------------------------------------------------------------
-static int cmp_double(const void *a, const void *b) {
+/*static int cmp_double(const void *a, const void *b) {
     double x = *(const double *)a, y = *(const double *)b;
     return (x > y) - (x < y);
-}
+}*/
 
 // Errore relativo massimo rispetto al riferimento e percentuale di query con lo stesso vicino
 static void accuratezza(const float *C, const float *ref, int N, int M, double *emax) {
@@ -303,18 +322,24 @@ int main(int argc, char **argv) {
     int M = (argc > 2) ? atoi(argv[2]) : 1024;
     int D = (argc > 3) ? atoi(argv[3]) : 256;
     float p = (argc > 4) ? (float)atof(argv[4]) : 0.5f;
-    int reps = (argc > 5) ? atoi(argv[5]) : 7;
+    int reps = (argc > 5) ? atoi(argv[5]) : 3;
     double termini = (double)N * M * D;
 
     if (N <= 0 || M <= 0 || D <= 0) {
         printf("N, M e D devono essere positivi.\n");
         return 1;
     }
+    if (D % SSE_DATA_LANE != 0) {
+        printf("D deve essere multiplo di %d.\n", SSE_DATA_LANE);
+        return 1;
+    }
     if ((double)N * M > INT_MAX || (double)N * D > INT_MAX || (double)M * D > INT_MAX) {
         printf("Matrici troppo grandi per indici a 32 bit.\n");
         return 1;
     }
-    if (reps < 1 || reps > REPS_MAX) reps = 7;
+    if (reps < 1 || reps > REPS_MAX) reps = 3;
+
+    init_tabelle();
 
 
     size_t nA = (size_t)N * D, nB = (size_t)M * D, nC = (size_t)N * M;
@@ -334,9 +359,12 @@ int main(int argc, char **argv) {
     double t0, t_cpu, t_cpu_tab, t_cpu_pol, t_simd;
     double avg_t_cpu = 0, avg_t_cpu_tab = 0, avg_t_cpu_pol = 0, avg_t_simd = 0;
     double e_cpu_tab = 0, e_cpu_pol = 0, e_simd = 0;
-    double avg_e_cpu_tab = 0, avg_e_cpu_pol = 0;
+    double avg_e_cpu_tab = 0, avg_e_cpu_pol = 0, avg_e_simd = 0;
 
     srand(42);
+
+    printf("%-26s %11s %11s %14s\n", "versione", "tempo [s]", "Gtermini/s", "err. rel. max");
+    printf("-----------------------------------------------------------------\n");
 
     for (int i = 0; i < reps; i++) {
         for (size_t x = 0; x < nA; x++) A[x] = (float)rand() / ((float)RAND_MAX + 1.0f);   // feature in [0, 1]
@@ -366,8 +394,8 @@ int main(int argc, char **argv) {
 
         accuratezza(C_trc_tab, C_cpu, N, M, &e_cpu_tab);
         accuratezza(C_trc_pol, C_cpu, N, M, &e_cpu_pol);
-
         accuratezza(C_simd, C_cpu, N, M, &e_simd);
+
         avg_t_cpu += t_cpu;
         avg_t_cpu_tab += t_cpu_tab;
         avg_t_cpu_pol += t_cpu_pol;
@@ -375,14 +403,12 @@ int main(int argc, char **argv) {
 
         avg_e_cpu_tab += e_cpu_tab;
         avg_e_cpu_pol += e_cpu_pol;
+        avg_e_simd += e_simd;
 
-        printf("%-26s %11s %11s %16s %14s\n", "versione", "tempo [ms]", "Gtermini/s",
-           "vs CPU standard", "err. rel. max");
-
-        printf("CPU standard %f %f %lf\n", t_cpu, termini / t_cpu / 1e9, 0.0);
-        printf("CPU tabelle %f %f %lf\n", t_cpu_tab, termini / t_cpu_tab / 1e9, e_cpu_tab);
-        printf("CPU polinomiale %f %f %lf\n", t_cpu_pol, termini / t_cpu_pol / 1e9, e_cpu_pol);
-        printf("SIMD %f %f %lf\n", t_simd, termini / t_cpu_pol / 1e9, e_simd);
+        printf("%-26s %11.3f %11.3f %14.2e\n", "CPU standard", t_cpu, termini / t_cpu / 1e9, 0.0);
+        printf("%-26s %11.3f %11.3f %14.2e\n", "CPU tabelle", t_cpu_tab, termini / t_cpu_tab / 1e9, e_cpu_tab);
+        printf("%-26s %11.3f %11.3f %14.2e\n", "CPU polinomiale", t_cpu_pol, termini / t_cpu_pol / 1e9, e_cpu_pol);
+        printf("%-26s %11.3f %11.3f %14.2e\n", "SIMD", t_simd, termini / t_simd / 1e9, e_simd);
     }
 
     avg_t_cpu /= reps;
@@ -392,13 +418,26 @@ int main(int argc, char **argv) {
 
     avg_e_cpu_tab /= reps;
     avg_e_cpu_pol /= reps;
-
+    avg_e_simd /= reps;
 
     printf("\n");
+    printf("Tempo medio:\n");
+    printf("CPU standard:   %.2f s\n", avg_t_cpu);
+    printf("CPU con tabelle:   %.2f s\n", avg_t_cpu_tab);
+    printf("CPU polinomiale:   %.2f s\n", avg_t_cpu_pol);
+    printf("SIMD:   %.2f s\n", avg_t_simd);
+
+    printf("\n");
+    printf("Speedup rispetto a powf:\n");
     printf("CPU con tabelle:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_cpu_tab);
     printf("CPU polinomiale:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_cpu_pol);
     printf("SIMD:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_simd);
 
+    printf("\n");
+    printf("Errore relativo medio:\n");
+    printf("CPU con tabelle:   %.2e\n", avg_e_cpu_tab);
+    printf("CPU polinomiale:   %.2e\n", avg_e_cpu_pol);
+    printf("SIMD:   %.2e\n", avg_e_simd);
 
     free(A); free(B); free(C_cpu); free(C_trc_tab); free(C_trc_pol); free(C_simd); free(nn_ref); free(nn);
     return 0;
