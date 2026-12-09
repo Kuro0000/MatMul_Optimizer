@@ -93,21 +93,44 @@ static void minkowski_cpu(const float *A, const float *B, float *C, int N, int M
         }
 }
 
+static inline __m256 pow_SIMD (__m256 val, float p){
+    __m256 p_reg =_mm256_set1_epi32(p);
+
+    return _mm256_mul_epu32(val,p_reg );
+}
+
 static inline void minkowski_SIMD( const float *A, const float *B, float *C, int N, int M, int D, float p){
     __m256 tempA;
     __m256 tempB;
     __m256 acc;
-
+    float acc_2;
     __m256 mask = _mm256_set1_epi32(0x7FFFFFFF);
-    for (int i = 0; i < N; i+=DATA_SIZE){
-        tempA =_mm256_load_ps(A+i);
-        for (int j = 0; j < M; j+=DATA_SIZE) {
-            tempB = _mm256_load_ps(B+j);
-            acc = _mm256_setzero_ps();
-            acc = _mm256_sub_ps(tempA, tempB);
-            acc = _mm256_and_ps(acc, mask);
-            acc = _m256_pow_ps(acc, p);
+   for (int i = 0; i < N; i++){
+        for (int j = 0; j < M; j++) {
+            acc_2 = 0;
+            for (int k = 0;k<D; k += DATA_SIZE){
+                tempA =_mm256_load_ps(A + D * i  + k);
+                tempB = _mm256_load_ps(B + j * D +k);
+                acc = _mm256_sub_ps(tempA, tempB);
+                acc = _mm256_and_ps(tempA, tempB);
+                // 1. Estrae i 128 bit alti (4 float) e li somma ai 128 bit bassi (4 float)
+                __m128 vlow  = _mm256_castps256_ps128(acc);
+                __m128 vhigh = _mm256_extractf128_ps(acc, 1); // 1 indica la metà superiore
+                vlow = _mm_add_ps(vlow, vhigh);             // Ora abbiamo 4 somme parziali
 
+                // 2. Riduce da 4 float a 2 float
+                // _mm_movehl_ps sposta i 2 float alti nei 2 bassi
+                __m128 shuf = _mm_movehl_ps(vlow, vlow);
+                __m128 sums = _mm_add_ps(vlow, shuf);       // Ora abbiamo 2 somme parziali
+
+                // 3. Riduce da 2 float a 1 float
+                // Sposta il secondo elemento nella prima posizione e somma
+                shuf = _mm_shuffle_ps(sums, sums, _MM_SHUFFLE(1, 1, 1, 1));
+                sums = _mm_add_ss(sums, shuf);              // Somma solo il primo elemento (scalare)
+
+                // 4. Estrae il float finale dal registro XMM
+                acc_2 += _mm_cvtss_f32(sums);
+            }
 
         }
     }
