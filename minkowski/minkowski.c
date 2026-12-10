@@ -158,6 +158,13 @@ static inline float pow_cpu_pol(float d, float p) {
     uint32_t b;
     memcpy(&b, &d, sizeof b);
     b &= 0x7FFFFFFFu;
+    if (b < 0x00800000) {
+        if (b == 0)
+            return 0.0f;
+        float temp = (float)b;
+        memcpy(&b, &temp, sizeof b);
+        b -= 149 << 23;
+    }
     int32_t  e  = (int32_t)(b >> 23) - 127;                  // parte intera
     uint32_t mb = (b & 0x007FFFFFu) | 0x3F800000u;           // 1+M in [1,2)
     //0x3F800000u fissa l'esponente a 127, al calcolo del bias 127-127=0
@@ -168,7 +175,13 @@ static inline float pow_cpu_pol(float d, float p) {
 
     float x = ((float)e + q) * p; // ((E − 127)+log2⁡(1+M)) * p
 
-    if (x < -125.0f) x = -125.0f;                            // evita esponente <= 0
+    float scale = 1.0f;
+    if (x < -125.0f) {
+        x += 64.0f;
+        // 0x1F800000u è il float 2^-64 (esponente: 127 - 64 = 63)
+        uint32_t sc_bits = 0x1F800000u;
+        memcpy(&scale, &sc_bits, sizeof scale);
+    }
     if (x >  126.0f) x =  126.0f;
 
     float t = x + MAGIC;  // arrotonda x a n facendo 1.5<<23, prima per trovare i coefficienti sottraevamo, ora lo sommiamo scalandolo
@@ -181,7 +194,7 @@ static inline float pow_cpu_pol(float d, float p) {
     qb += tb << 23;                                          // somma n all'esponente
     memcpy(&q, &qb, sizeof q);
 
-    return q;
+    return q *scale;
 }
 static inline __m256 pow_SIMD_poly (__m256 val, float p){
     __m256 p_reg =_mm256_set1_ps(p);
@@ -192,9 +205,8 @@ static inline __m256 pow_SIMD_poly (__m256 val, float p){
     __m256 limite_superiore = _mm256_set1_ps(126.0f);
     __m256i mask = _mm256_set1_epi32(0x7FFFFFFF);
     __m256i mask_mantissa =_mm256_set1_epi32( 0x007FFFFF);
-    __m256i mask_esponente_127 = _mm256_set1_epi32(0x007FFFFF);
-    __m256i bias = _mm256_set1_epi32(BIAS_32);
-    __m256i lp_min = _mm256_set1_epi32(LP_MIN);
+    __m256i mask_esponente_127 = _mm256_set1_epi32(0x3F800000);
+    __m256i bias = _mm256_set1_epi32(127);
     __m256 l0 = _mm256_set1_ps(L0);
     __m256 l1 = _mm256_set1_ps(L1);
     __m256 l2 = _mm256_set1_ps(L2);
@@ -208,25 +220,27 @@ static inline __m256 pow_SIMD_poly (__m256 val, float p){
     __m256i e = _mm256_srli_epi32(val_i, 23);
     e =  _mm256_sub_epi32(e, bias);
     __m256i mb = _mm256_and_si256(val_i, mask_mantissa);
-    mb = _mm256_or_epi32(mb,  mask_esponente_127);
-    __m256 f = _mm256_cvtepi32_ps(mb);
+    mb = _mm256_or_si256(mb,  mask_esponente_127);
+    __m256 f = _mm256_castsi256_ps(mb);
     f = _mm256_sub_ps(f, costante);
     __m256 q = _mm256_fmadd_ps(_mm256_fmadd_ps(_mm256_fmadd_ps(l3, f, l2), f,  l1), f, l0);
 
-    __m256 x = _mm256_add_ps(_mm256_castsi256_ps(e), q);
+    __m256 x = _mm256_add_ps(_mm256_cvtepi32_ps(e), q);
     x = _mm256_mul_ps(x, p_reg);
+
+    x = _mm256_max_ps(x, limite_inferiore);
+    x = _mm256_min_ps(x, limite_superiore);
 
     __m256 t = _mm256_add_ps(x, magic_reg);
     f = _mm256_sub_ps(x, _mm256_sub_ps(t,magic_reg));
      q = _mm256_fmadd_ps(_mm256_fmadd_ps(_mm256_fmadd_ps(e3, f, e2), f,  e1), f, e0);
      __m256i tb, qb;
-      tb = _mm256_cvtps_epi32(t);
+      tb = _mm256_castps_si256(t);
       tb = _mm256_slli_epi32(tb, 23);
-       qb =_mm256_cvtps_epi32(q);
+       qb =_mm256_castps_si256(q);
     qb = _mm256_add_epi32(qb, tb);
-    q = _mm256_cvtepi32_ps(qb);
 
-    return q;
+    return _mm256_castsi256_ps(qb);
 }
 
 static void minkowski_cpu_polinomiale(const float *A, const float *B, float *C, int N, int M, int D, float p) {
@@ -243,6 +257,74 @@ static void minkowski_cpu_polinomiale(const float *A, const float *B, float *C, 
 // ---------------------------------------------------------------------------
 // SIMD
 // ---------------------------------------------------------------------------
+//
+
+
+static inline __m256 pow_SIMD(__m256 val, float p){
+    __m256 p_reg =_mm256_set1_ps(p);
+    __m256i val_i = _mm256_castps_si256(val);
+    __m256i mask = _mm256_set1_epi32(0x7FFFFFFF);
+    __m256i mriga = _mm256_set1_epi32(NT - 1);
+    __m256i bias = _mm256_set1_epi32(BIAS_32);
+    __m256i lp_min = _mm256_set1_epi32(LP_MIN);
+
+    val_i = _mm256_and_si256(val_i, mask);
+    val_i = _mm256_sub_epi32(val_i, bias);
+    val = _mm256_cvtepi32_ps(val_i);
+    val = _mm256_mul_ps(val, p_reg);
+    val_i = _mm256_cvtps_epi32(val);
+    val_i = _mm256_max_epi32(val_i, lp_min);
+    val_i = _mm256_add_epi32(val_i, bias);
+    return _mm256_castsi256_ps(val_i);
+}
+
+
+
+
+static inline void minkowski_SIMD(const float *A, const float *B, float *C, int N, int M, int D, float p) {
+    __m256 tempA;
+    __m256 tempB;
+    __m256 tempD;
+    __m256 accV;
+    __m128 vlow, vhigh, shuf, sums;
+    float acc;
+
+    for (int i = 0; i < N; i++){
+        for (int j = 0; j < M; j++) {
+            accV = _mm256_setzero_ps();
+            for (int k = 0;k<D; k += SSE_DATA_LANE){
+                tempA =_mm256_loadu_ps(A + D * i  + k);
+                tempB = _mm256_loadu_ps(B + j * D +k);
+                tempD = _mm256_sub_ps(tempA, tempB);
+                tempD = pow_SIMD(tempD, p);
+                accV = _mm256_add_ps(accV, tempD);
+            }
+
+            // 1. Estrae i 128 bit alti (4 float) e li somma ai 128 bit bassi (4 float)
+            vlow  = _mm256_castps256_ps128(accV);
+            vhigh = _mm256_extractf128_ps(accV, 1); // 1 indica la metà superiore
+            vlow = _mm_add_ps(vlow, vhigh);             // Ora abbiamo 4 somme parziali
+
+            // 2. Riduce da 4 float a 2 float
+            // _mm_movehl_ps sposta i 2 float alti nei 2 bassi
+            shuf = _mm_movehl_ps(vlow, vlow);
+            sums = _mm_add_ps(vlow, shuf);       // Ora abbiamo 2 somme parziali
+
+            // 3. Riduce da 2 float a 1 float
+            // Sposta il secondo elemento nella prima posizione e somma
+            shuf = _mm_shuffle_ps(sums, sums, _MM_SHUFFLE(1, 1, 1, 1));
+            sums = _mm_add_ss(sums, shuf);              // Somma solo il primo elemento (scalare)
+
+            // 4. Estrae il float finale dal registro XMM
+            acc = _mm_cvtss_f32(sums);
+
+
+            //C[i * M + j] = powf(acc, 1/p);
+            C[i * M + j] = pow_cpu_tab(acc, 1.0f/p);
+        }
+    }}
+
+
 static inline __m256 pow_SIMD_tab(__m256 val, float p){
     __m256 p_reg =_mm256_set1_ps(p);
     __m256i val_i = _mm256_castps_si256(val);
@@ -351,7 +433,7 @@ static inline void minkowski_SIMD_poly(const float *A, const float *B, float *C,
 
 
             //C[i * M + j] = powf(acc, 1/p);
-            C[i * M + j] = pow_cpu_tab(acc, 1/p);
+            C[i * M + j] = pow_cpu_pol(acc, 1/p);
         }
     }
 }
@@ -381,7 +463,7 @@ int main(int argc, char **argv) {
     int M = (argc > 2) ? atoi(argv[2]) : 1024;
     int D = (argc > 3) ? atoi(argv[3]) : 256;
     float p = (argc > 4) ? (float)atof(argv[4]) : 0.5f;
-    int reps = (argc > 5) ? atoi(argv[5]) : 3;
+    int reps = (argc > 5) ? atoi(argv[5]) : 1;
     double termini = (double)N * M * D;
 
     if (N <= 0 || M <= 0 || D <= 0) {
@@ -445,11 +527,11 @@ int main(int argc, char **argv) {
 
         // ---------------- SIMD ----------------
         t0 = cpuSecond();
-        minkowski_SIMD_tab(A, B, C_simd, N, M, D, p);
+        minkowski_SIMD(A, B, C_simd, N, M, D, p);
         t_simd = cpuSecond() - t0;
 
         t0 = cpuSecond();
-        minkowski_SIMD_poly(A, B, C_simd, N, M, D, p);
+        minkowski_SIMD_poly(A, B, C_simd_poly, N, M, D, p);
         t_simd_poly = cpuSecond() - t0;
 
         // ---------------- Risultati ----------------
@@ -462,7 +544,7 @@ int main(int argc, char **argv) {
         avg_t_cpu_tab += t_cpu_tab;
         avg_t_cpu_pol += t_cpu_pol;
         avg_t_simd += t_simd;
-        avg_e_simd_poly += t_simd_poly;
+        avg_t_simd_poly += t_simd_poly;
 
         avg_e_cpu_tab += e_cpu_tab;
         avg_e_cpu_pol += e_cpu_pol;
