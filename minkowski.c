@@ -159,18 +159,21 @@ static inline float pow_cpu_pol(float d, float p) {
     memcpy(&b, &d, sizeof b);
     int32_t  e  = (int32_t)(b >> 23) - 127;                  // parte intera
     uint32_t mb = (b & 0x007FFFFFu) | 0x3F800000u;           // 1+M in [1,2)
+    //0x3F800000u fissa l'esponente a 127, al calcolo del bias 127-127=0
     float m;
     memcpy(&m, &mb, sizeof m);
-    float f = m - 1.5f;
-    float q = fmaf(fmaf(fmaf(L3, f, L2), f, L1), f, L0);     // 3 FMA
+    float f = m - 1.5f; //valore tra -0.5 e 0-5 per i coefficienti
+    float q = fmaf(fmaf(fmaf(L3, f, L2), f, L1), f, L0);     // 3 FMA ??
 
-    float x = ((float)e + q) * p;
+    float x = ((float)e + q) * p; // ((E − 127)+log2⁡(1+M)) * p
 
     if (x < -125.0f) x = -125.0f;                            // evita esponente <= 0
     if (x >  126.0f) x =  126.0f;
-    float t = x + MAGIC;                                     // arrotonda x a n
-    f = x - (t - MAGIC);                               // f in [-0.5,0.5]
-    q = fmaf(fmaf(fmaf(E3, f, E2), f, E1), f, E0);     // 3 FMA
+    //non ho capito da qua
+    float t = x + MAGIC;  // arrotonda x a n facendo 1.5<<23
+    f = x - (t - MAGIC); // f in [-0.5,0.5]
+    // a qua
+    q = fmaf(fmaf(fmaf(E3, f, E2), f, E1), f, E0);     // 3 FMA ??
     uint32_t tb, qb;
     memcpy(&tb, &t, sizeof tb);
     memcpy(&qb, &q, sizeof qb);
@@ -179,7 +182,36 @@ static inline float pow_cpu_pol(float d, float p) {
 
     return q;
 }
+static inline __m256 pow_SIMD_poly (__m256 val, float p){
+    __m256 p_reg =_mm256_set1_ps(p);
+    __m256 magic_reg = _mm256_set1_ps(MAGIC);
+    __m256i val_i = _mm256_castps_si256(val);
+    __m256 costante = _mm256_set1_ps(1.5f);
+    __m256 limite_inferiore = _mm256_set1_ps(-125.0f);
+    __m256 limite_superiore = _mm256_set1_ps(126.0f);
+    __m256i mask = _mm256_set1_epi32(0x7FFFFFFF);
+    __m256i mask_mantissa =_mm256_set1_epi32( 0x007FFFFF);
+    __m256i mask_esponente_127 = _mm256_set1_epi32(0x007FFFFF);
+    __m256i bias = _mm256_set1_epi32(BIAS_32);
+    __m256i lp_min = _mm256_set1_epi32(LP_MIN);
+    __m256 l0 = _mm256_set1_ps(L0);
+    __m256 l1 = _mm256_set1_ps(L1);
+    __m256 l2 = _mm256_set1_ps(L2);
+    __m256 l3 = _mm256_set1_ps(L3);
+    __m256 e0 = _mm256_set1_ps(E0);
+    __m256 e1 = _mm256_set1_ps(E1);
+    __m256 e2 = _mm256_set1_ps(E2);
+    __m256 e3 = _mm256_set1_ps(E3);
 
+    val_i = _mm256_and_si256(val_i, mask);
+    val_i = _mm256_sub_epi32(val_i, bias);
+    val = _mm256_cvtepi32_ps(val_i);
+    val = _mm256_mul_ps(val, p_reg);
+    val_i = _mm256_cvtps_epi32(val);
+    val_i = _mm256_max_epi32(val_i, lp_min);
+    val_i = _mm256_add_epi32(val_i, bias);
+    return _mm256_castsi256_ps(val_i);
+}
 
 static void minkowski_cpu_polinomiale(const float *A, const float *B, float *C, int N, int M, int D, float p) {
     for (int i = 0; i < N; i++)
@@ -195,7 +227,6 @@ static void minkowski_cpu_polinomiale(const float *A, const float *B, float *C, 
 // ---------------------------------------------------------------------------
 // SIMD
 // ---------------------------------------------------------------------------
-typedef __m256 (*pow_simd_fn)(__m256, float);
 static inline __m256 pow_SIMD (__m256 val, float p){
     __m256 p_reg =_mm256_set1_ps(p);
     __m256i val_i = _mm256_castps_si256(val);
@@ -213,22 +244,7 @@ static inline __m256 pow_SIMD (__m256 val, float p){
     return _mm256_castsi256_ps(val_i);
 }
 
-static inline __m256 pow_SIMD_poly (__m256 val, float p){
-    __m256 p_reg =_mm256_set1_ps(p);
-    __m256i val_i = _mm256_castps_si256(val);
-    __m256i mask = _mm256_set1_epi32(0x7FFFFFFF);
-    __m256i bias = _mm256_set1_epi32(BIAS_32);
-    __m256i lp_min = _mm256_set1_epi32(LP_MIN);
 
-    val_i = _mm256_and_si256(val_i, mask);
-    val_i = _mm256_sub_epi32(val_i, bias);
-    val = _mm256_cvtepi32_ps(val_i);
-    val = _mm256_mul_ps(val, p_reg);
-    val_i = _mm256_cvtps_epi32(val);
-    val_i = _mm256_max_epi32(val_i, lp_min);
-    val_i = _mm256_add_epi32(val_i, bias);
-    return _mm256_castsi256_ps(val_i);
-}
 
 
 static inline void minkowski_SIMD(const float *A, const float *B, float *C, int N, int M, int D, float p) {
@@ -329,6 +345,7 @@ static inline void minkowski_SIMD_poly(const float *A, const float *B, float *C,
 static void accuratezza(const float *C, const float *ref, int N, int M, double *emax) {
     double e = 0;
     for (size_t x = 0; x < (size_t)N * M; x++) {
+        if (isnan(C[x]) || isinf(C[x])) { *emax = INFINITY; return; }
         double diff = fabs((double)C[x] - ref[x]);
         double r = (ref[x] != 0.0f) ? diff / ref[x] : diff;   // punti identici: distanza 0
         if (r > e) e = r;
