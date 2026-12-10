@@ -169,10 +169,10 @@ static inline float pow_cpu_pol(float d, float p) {
 
     if (x < -125.0f) x = -125.0f;                            // evita esponente <= 0
     if (x >  126.0f) x =  126.0f;
-    //non ho capito da qua
-    float t = x + MAGIC;  // arrotonda x a n facendo 1.5<<23
-    f = x - (t - MAGIC); // f in [-0.5,0.5]
-    // a qua
+
+    float t = x + MAGIC;  // arrotonda x a n facendo 1.5<<23, prima per trovare i coefficienti sottraevamo, ora lo sommiamo scalandolo
+    f = x - (t - MAGIC); // f in [-0.5,0.5], troviamo il margine creato con la somma di 1.5<<23
+
     q = fmaf(fmaf(fmaf(E3, f, E2), f, E1), f, E0);     // 3 FMA ??
     uint32_t tb, qb;
     memcpy(&tb, &t, sizeof tb);
