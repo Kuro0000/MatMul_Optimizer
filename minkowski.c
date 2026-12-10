@@ -98,16 +98,16 @@ static inline float pow_cpu_tab(float d, float p) {
     int32_t L = b + h_log[RIGA(b)];
     int32_t Lp = (int32_t)((float)L * p);
     int32_t scale_bits = BIAS_32;               // 1.0f in bit IEEE 754 (E = 127)
-        if (Lp < LP_MIN) {
-            Lp += 64 << 23;
-            scale_bits -= 64 << 23;
-        }
+    if (Lp < LP_MIN) {
+        Lp += 64 << 23;
+        scale_bits -= 64 << 23;
+    }
 
-        int32_t r = Lp + h_exp[RIGA(Lp)];
-        float y, scale;
-        memcpy(&y, &r, sizeof y);
-        memcpy(&scale, &scale_bits, sizeof scale);
-        return y * scale;
+    int32_t r = Lp + h_exp[RIGA(Lp)];
+    float y, scale;
+    memcpy(&y, &r, sizeof y);
+    memcpy(&scale, &scale_bits, sizeof scale);
+    return y * scale;
 }
 
 
@@ -231,16 +231,22 @@ static inline __m256 pow_SIMD (__m256 val, float p){
     __m256 p_reg =_mm256_set1_ps(p);
     __m256i val_i = _mm256_castps_si256(val);
     __m256i mask = _mm256_set1_epi32(0x7FFFFFFF);
-    __m256i bias = _mm256_set1_epi32(BIAS_32);
+    __m256i mriga = _mm256_set1_epi32(NT - 1);
+    __m256i idx;
+    //__m256i bias = _mm256_set1_epi32(BIAS_32);
     __m256i lp_min = _mm256_set1_epi32(LP_MIN);
 
     val_i = _mm256_and_si256(val_i, mask);
-    val_i = _mm256_sub_epi32(val_i, bias);
+    //val_i = _mm256_sub_epi32(val_i, bias);
+    idx = _mm256_and_si256(_mm256_srli_epi32(val_i, 23 - K), mriga);
+    val_i = _mm256_add_epi32(val_i, _mm256_i32gather_epi32(h_log, idx, 4));
     val = _mm256_cvtepi32_ps(val_i);
     val = _mm256_mul_ps(val, p_reg);
     val_i = _mm256_cvtps_epi32(val);
     val_i = _mm256_max_epi32(val_i, lp_min);
-    val_i = _mm256_add_epi32(val_i, bias);
+    //val_i = _mm256_add_epi32(val_i, bias);
+    idx = _mm256_and_si256(_mm256_srli_epi32(val_i, 23 - K), mriga);
+    val_i = _mm256_add_epi32(val_i, _mm256_i32gather_epi32(h_exp, idx, 4));
     return _mm256_castsi256_ps(val_i);
 }
 
@@ -267,14 +273,14 @@ static inline void minkowski_SIMD(const float *A, const float *B, float *C, int 
             }
 
             // 1. Estrae i 128 bit alti (4 float) e li somma ai 128 bit bassi (4 float)
-             vlow  = _mm256_castps256_ps128(accV);
-             vhigh = _mm256_extractf128_ps(accV, 1); // 1 indica la metà superiore
+            vlow  = _mm256_castps256_ps128(accV);
+            vhigh = _mm256_extractf128_ps(accV, 1); // 1 indica la metà superiore
             vlow = _mm_add_ps(vlow, vhigh);             // Ora abbiamo 4 somme parziali
 
             // 2. Riduce da 4 float a 2 float
             // _mm_movehl_ps sposta i 2 float alti nei 2 bassi
-             shuf = _mm_movehl_ps(vlow, vlow);
-             sums = _mm_add_ps(vlow, shuf);       // Ora abbiamo 2 somme parziali
+            shuf = _mm_movehl_ps(vlow, vlow);
+            sums = _mm_add_ps(vlow, shuf);       // Ora abbiamo 2 somme parziali
 
             // 3. Riduce da 2 float a 1 float
             // Sposta il secondo elemento nella prima posizione e somma
