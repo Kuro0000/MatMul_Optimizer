@@ -21,9 +21,9 @@
 #include <time.h>
 
 
-#define R_LENGTH 256
+
 #define SSE_DATA_LANE 8
-#define DATA_SIZE 4
+
 
 #define K 7                         // bit delle tabelle di correzione: 2^K = 128 voci
 #define NT (1 << K)
@@ -87,28 +87,29 @@ static void minkowski_cpu(const float *A, const float *B, float *C, int N, int M
 static inline float pow_cpu_tab(float d, float p) {
     int32_t b;
     memcpy(&b, &d, sizeof b);
-    b &= 0x7FFFFFFF;                                              // bit di |d|
+    b &= 0x7FFFFFFF;      // bit di |d|
+    if (b < 0x00800000) {
+        if (b == 0)
+            return 0.0f;
+        float temp = (float)b;
+        memcpy(&b, &temp, sizeof b);
+        b -= 149 << 23;
+    }
     int32_t L = b + h_log[RIGA(b)];
     int32_t Lp = (int32_t)((float)L * p);
-    if (Lp < LP_MIN) Lp = LP_MIN;
-    int32_t r = Lp + h_exp[RIGA(Lp)];                             // exp2: di nuovo i bit di un float
-    float y;
-    memcpy(&y, &r, sizeof y);
-    return y;
+    int32_t scale_bits = BIAS_32;               // 1.0f in bit IEEE 754 (E = 127)
+        if (Lp < LP_MIN) {
+            Lp += 64 << 23;
+            scale_bits -= 64 << 23;
+        }
+
+        int32_t r = Lp + h_exp[RIGA(Lp)];
+        float y, scale;
+        memcpy(&y, &r, sizeof y);
+        memcpy(&scale, &scale_bits, sizeof scale);
+        return y * scale;
 }
 
-static inline float inverse_pow_cpu_tab(float d, float p) {
-    int32_t b;
-    memcpy(&b, &d, sizeof b);
-    b &= 0x7FFFFFFF;                                              // bit di |d|
-    int32_t L = b + h_log[RIGA(b)];
-    int32_t Lp = (int32_t)((float)L / p);
-    if (Lp < LP_MIN) Lp = LP_MIN;
-    int32_t r = Lp + h_exp[RIGA(Lp)];                             // exp2: di nuovo i bit di un float
-    float y;
-    memcpy(&y, &r, sizeof y);
-    return y;
-}
 
 static void minkowski_cpu_tabelle(const float *A, const float *B, float *C, int N, int M, int D, float p) {
     for (int i = 0; i < N; i++)
@@ -116,7 +117,7 @@ static void minkowski_cpu_tabelle(const float *A, const float *B, float *C, int 
             float acc = 0.0f;
             for (int k = 0; k < D; k++)
                 acc += pow_cpu_tab(A[i * D + k] - B[j * D + k], p);
-            C[i * M + j] = inverse_pow_cpu_tab(acc, p);
+            C[i * M + j] = pow_cpu_tab(acc, 1.0f/p);
         }
 }
 
@@ -179,30 +180,6 @@ static inline float pow_cpu_pol(float d, float p) {
     return q;
 }
 
-static inline float inverse_pow_cpu_pol(float d, float p) {
-    uint32_t b;
-    d = fabsf(d);
-    memcpy(&b, &d, sizeof b);
-    int32_t  e  = (int32_t)(b >> 23) - 127;                  // parte intera
-    uint32_t mb = (b & 0x007FFFFFu) | 0x3F800000u;           // 1+M in [1,2)
-    float m;
-    memcpy(&m, &mb, sizeof m);
-    float f = m - 1.5f;
-    float q = fmaf(fmaf(fmaf(L3, f, L2), f, L1), f, L0);     // 3 FMA
-    float x = ((float)e + q) / p;
-
-    if (x < -125.0f) x = -125.0f;                            // evita esponente <= 0
-    if (x >  126.0f) x =  126.0f;
-    float t = x + MAGIC;                                     // arrotonda x a n
-    f = x - (t - MAGIC);                               // f in [-0.5,0.5]
-    q = fmaf(fmaf(fmaf(E3, f, E2), f, E1), f, E0);     // 3 FMA
-    uint32_t tb, qb;
-    memcpy(&tb, &t, sizeof tb);
-    memcpy(&qb, &q, sizeof qb);
-    qb += tb << 23;                                          // somma n all'esponente
-    memcpy(&q, &qb, sizeof q);
-    return q;
-}
 
 static void minkowski_cpu_polinomiale(const float *A, const float *B, float *C, int N, int M, int D, float p) {
     for (int i = 0; i < N; i++)
@@ -210,7 +187,7 @@ static void minkowski_cpu_polinomiale(const float *A, const float *B, float *C, 
             float acc = 0.0f;
             for (int k = 0; k < D; k++)
                 acc += pow_cpu_pol(A[i * D + k] - B[j * D + k], p);
-            C[i * M + j] = inverse_pow_cpu_pol(acc, p);
+            C[i * M + j] = pow_cpu_pol(acc, 1.0f/p);
         }
 }
 
@@ -218,7 +195,7 @@ static void minkowski_cpu_polinomiale(const float *A, const float *B, float *C, 
 // ---------------------------------------------------------------------------
 // SIMD
 // ---------------------------------------------------------------------------
-
+typedef __m256 (*pow_simd_fn)(__m256, float);
 static inline __m256 pow_SIMD (__m256 val, float p){
     __m256 p_reg =_mm256_set1_ps(p);
     __m256i val_i = _mm256_castps_si256(val);
@@ -236,8 +213,8 @@ static inline __m256 pow_SIMD (__m256 val, float p){
     return _mm256_castsi256_ps(val_i);
 }
 
-static inline __m256 inverse_pow_SIMD (__m256 val, float p){
-    __m256 p_reg =_mm256_set1_ps(1/p);
+static inline __m256 pow_SIMD_poly (__m256 val, float p){
+    __m256 p_reg =_mm256_set1_ps(p);
     __m256i val_i = _mm256_castps_si256(val);
     __m256i mask = _mm256_set1_epi32(0x7FFFFFFF);
     __m256i bias = _mm256_set1_epi32(BIAS_32);
@@ -253,11 +230,13 @@ static inline __m256 inverse_pow_SIMD (__m256 val, float p){
     return _mm256_castsi256_ps(val_i);
 }
 
-static inline void minkowski_SIMD(const float *A, const float *B, float *C, int N, int M, int D, float p){
+
+static inline void minkowski_SIMD(const float *A, const float *B, float *C, int N, int M, int D, float p) {
     __m256 tempA;
     __m256 tempB;
     __m256 tempD;
     __m256 accV;
+    __m128 vlow, vhigh, shuf, sums;
     float acc;
 
     for (int i = 0; i < N; i++){
@@ -268,19 +247,18 @@ static inline void minkowski_SIMD(const float *A, const float *B, float *C, int 
                 tempB = _mm256_loadu_ps(B + j * D +k);
                 tempD = _mm256_sub_ps(tempA, tempB);
                 tempD = pow_SIMD(tempD, p);
-
                 accV = _mm256_add_ps(accV, tempD);
             }
 
             // 1. Estrae i 128 bit alti (4 float) e li somma ai 128 bit bassi (4 float)
-            __m128 vlow  = _mm256_castps256_ps128(accV);
-            __m128 vhigh = _mm256_extractf128_ps(accV, 1); // 1 indica la metà superiore
+             vlow  = _mm256_castps256_ps128(accV);
+             vhigh = _mm256_extractf128_ps(accV, 1); // 1 indica la metà superiore
             vlow = _mm_add_ps(vlow, vhigh);             // Ora abbiamo 4 somme parziali
 
             // 2. Riduce da 4 float a 2 float
             // _mm_movehl_ps sposta i 2 float alti nei 2 bassi
-            __m128 shuf = _mm_movehl_ps(vlow, vlow);
-            __m128 sums = _mm_add_ps(vlow, shuf);       // Ora abbiamo 2 somme parziali
+             shuf = _mm_movehl_ps(vlow, vlow);
+             sums = _mm_add_ps(vlow, shuf);       // Ora abbiamo 2 somme parziali
 
             // 3. Riduce da 2 float a 1 float
             // Sposta il secondo elemento nella prima posizione e somma
@@ -292,12 +270,53 @@ static inline void minkowski_SIMD(const float *A, const float *B, float *C, int 
 
 
             //C[i * M + j] = powf(acc, 1/p);
-            C[i * M + j] = inverse_pow_cpu_tab(acc, p);
+            C[i * M + j] = pow_cpu_tab(acc, 1.0f/p);
+        }
+    }}
+
+static inline void minkowski_SIMD_poly(const float *A, const float *B, float *C, int N, int M, int D, float p){
+    __m256 tempA;
+    __m256 tempB;
+    __m256 tempD;
+    __m256 accV;
+    __m128 vlow, vhigh, shuf, sums;
+    float acc;
+
+    for (int i = 0; i < N; i++){
+        for (int j = 0; j < M; j++) {
+            accV = _mm256_setzero_ps();
+            for (int k = 0;k<D; k += SSE_DATA_LANE){
+                tempA =_mm256_loadu_ps(A + D * i  + k);
+                tempB = _mm256_loadu_ps(B + j * D +k);
+                tempD = _mm256_sub_ps(tempA, tempB);
+                tempD = pow_SIMD_poly(tempD, p);
+                accV = _mm256_add_ps(accV, tempD);
+            }
+
+            // 1. Estrae i 128 bit alti (4 float) e li somma ai 128 bit bassi (4 float)
+             vlow  = _mm256_castps256_ps128(accV);
+             vhigh = _mm256_extractf128_ps(accV, 1); // 1 indica la metà superiore
+            vlow = _mm_add_ps(vlow, vhigh);             // Ora abbiamo 4 somme parziali
+
+            // 2. Riduce da 4 float a 2 float
+            // _mm_movehl_ps sposta i 2 float alti nei 2 bassi
+             shuf = _mm_movehl_ps(vlow, vlow);
+             sums = _mm_add_ps(vlow, shuf);       // Ora abbiamo 2 somme parziali
+
+            // 3. Riduce da 2 float a 1 float
+            // Sposta il secondo elemento nella prima posizione e somma
+            shuf = _mm_shuffle_ps(sums, sums, _MM_SHUFFLE(1, 1, 1, 1));
+            sums = _mm_add_ss(sums, shuf);              // Somma solo il primo elemento (scalare)
+
+            // 4. Estrae il float finale dal registro XMM
+            acc = _mm_cvtss_f32(sums);
+
+
+            //C[i * M + j] = powf(acc, 1/p);
+            C[i * M + j] = pow_cpu_tab(acc, 1/p);
         }
     }
 }
-
-
 // ---------------------------------------------------------------------------
 // Misura e accuratezza
 // ---------------------------------------------------------------------------
@@ -318,6 +337,7 @@ static void accuratezza(const float *C, const float *ref, int N, int M, double *
 }
 
 int main(int argc, char **argv) {
+
     int N = (argc > 1) ? atoi(argv[1]) : 1024;
     int M = (argc > 2) ? atoi(argv[2]) : 1024;
     int D = (argc > 3) ? atoi(argv[3]) : 256;
@@ -349,9 +369,9 @@ int main(int argc, char **argv) {
     float *C_trc_tab = (float *)malloc(nC * sizeof(float));
     float *C_trc_pol = (float *)malloc(nC * sizeof(float));
     float *C_simd = (float *)malloc(nC * sizeof(float));
-    int *nn_ref = (int *)malloc(N * sizeof(int)), *nn = (int *)malloc(N * sizeof(int));
 
-    if (!A || !B || !C_cpu || !C_trc_tab || !C_trc_pol || !nn_ref || !C_simd || !nn) {
+
+    if (!A || !B || !C_cpu || !C_trc_tab || !C_trc_pol || !C_simd ) {
         printf("Memoria host insufficiente.\n");
         return 1;
     }
@@ -439,6 +459,6 @@ int main(int argc, char **argv) {
     printf("CPU polinomiale:   %.2e\n", avg_e_cpu_pol);
     printf("SIMD:   %.2e\n", avg_e_simd);
 
-    free(A); free(B); free(C_cpu); free(C_trc_tab); free(C_trc_pol); free(C_simd); free(nn_ref); free(nn);
+    free(A); free(B); free(C_cpu); free(C_trc_tab); free(C_trc_pol); free(C_simd);
     return 0;
 }
