@@ -10,6 +10,7 @@
 // Uso:           ./minkowski [N] [M] [D] [p] [reps]     default: 1024 1024 256 0.5 3
 //                N, M, D multipli di 32
 
+#include <emmintrin.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -155,8 +156,8 @@ static inline float exp2_poly(float x) {
 
 static inline float pow_cpu_pol(float d, float p) {
     uint32_t b;
-    d = fabsf(d);
     memcpy(&b, &d, sizeof b);
+    b &= 0x7FFFFFFFu;
     int32_t  e  = (int32_t)(b >> 23) - 127;                  // parte intera
     uint32_t mb = (b & 0x007FFFFFu) | 0x3F800000u;           // 1+M in [1,2)
     //0x3F800000u fissa l'esponente a 127, al calcolo del bias 127-127=0
@@ -204,13 +205,28 @@ static inline __m256 pow_SIMD_poly (__m256 val, float p){
     __m256 e3 = _mm256_set1_ps(E3);
 
     val_i = _mm256_and_si256(val_i, mask);
-    val_i = _mm256_sub_epi32(val_i, bias);
-    val = _mm256_cvtepi32_ps(val_i);
-    val = _mm256_mul_ps(val, p_reg);
-    val_i = _mm256_cvtps_epi32(val);
-    val_i = _mm256_max_epi32(val_i, lp_min);
-    val_i = _mm256_add_epi32(val_i, bias);
-    return _mm256_castsi256_ps(val_i);
+    __m256i e = _mm256_srli_epi32(val_i, 23);
+    e =  _mm256_sub_epi32(e, bias);
+    __m256i mb = _mm256_and_si256(val_i, mask_mantissa);
+    mb = _mm256_or_epi32(mb,  mask_esponente_127);
+    __m256 f = _mm256_cvtepi32_ps(mb);
+    f = _mm256_sub_ps(f, costante);
+    __m256 q = _mm256_fmadd_ps(_mm256_fmadd_ps(_mm256_fmadd_ps(l3, f, l2), f,  l1), f, l0);
+
+    __m256 x = _mm256_add_ps(_mm256_castsi256_ps(e), q);
+    x = _mm256_mul_ps(x, p_reg);
+
+    __m256 t = _mm256_add_ps(x, magic_reg);
+    f = _mm256_sub_ps(x, _mm256_sub_ps(t,magic_reg));
+     q = _mm256_fmadd_ps(_mm256_fmadd_ps(_mm256_fmadd_ps(e3, f, e2), f,  e1), f, e0);
+     __m256i tb, qb;
+      tb = _mm256_cvtps_epi32(t);
+      tb = _mm256_slli_epi32(tb, 23);
+       qb =_mm256_cvtps_epi32(q);
+    qb = _mm256_add_epi32(qb, tb);
+    q = _mm256_cvtepi32_ps(qb);
+
+    return q;
 }
 
 static void minkowski_cpu_polinomiale(const float *A, const float *B, float *C, int N, int M, int D, float p) {
@@ -386,17 +402,17 @@ int main(int argc, char **argv) {
     float *C_trc_tab = (float *)malloc(nC * sizeof(float));
     float *C_trc_pol = (float *)malloc(nC * sizeof(float));
     float *C_simd = (float *)malloc(nC * sizeof(float));
-
+    float *C_simd_poly = (float *)malloc(nC * sizeof(float));
 
     if (!A || !B || !C_cpu || !C_trc_tab || !C_trc_pol || !C_simd ) {
         printf("Memoria host insufficiente.\n");
         return 1;
     }
 
-    double t0, t_cpu, t_cpu_tab, t_cpu_pol, t_simd;
-    double avg_t_cpu = 0, avg_t_cpu_tab = 0, avg_t_cpu_pol = 0, avg_t_simd = 0;
-    double e_cpu_tab = 0, e_cpu_pol = 0, e_simd = 0;
-    double avg_e_cpu_tab = 0, avg_e_cpu_pol = 0, avg_e_simd = 0;
+    double t0, t_cpu, t_cpu_tab, t_cpu_pol, t_simd, t_simd_poly;
+    double avg_t_cpu = 0, avg_t_cpu_tab = 0, avg_t_cpu_pol = 0, avg_t_simd = 0, avg_t_simd_poly = 0;
+    double e_cpu_tab = 0, e_cpu_pol = 0, e_simd = 0, e_simd_poly = 0;
+    double avg_e_cpu_tab = 0, avg_e_cpu_pol = 0, avg_e_simd = 0, avg_e_simd_poly = 0;
 
     srand(42);
 
@@ -425,37 +441,43 @@ int main(int argc, char **argv) {
         t0 = cpuSecond();
         minkowski_SIMD(A, B, C_simd, N, M, D, p);
         t_simd = cpuSecond() - t0;
-
+        t0 = cpuSecond();
+        minkowski_SIMD_poly(A, B, C_simd, N, M, D, p);
+        t_simd_poly = cpuSecond() - t0;
 
         // ---------------- Risultati ----------------
 
         accuratezza(C_trc_tab, C_cpu, N, M, &e_cpu_tab);
         accuratezza(C_trc_pol, C_cpu, N, M, &e_cpu_pol);
         accuratezza(C_simd, C_cpu, N, M, &e_simd);
-
+        accuratezza(C_simd_poly, C_cpu, N, M, &e_simd_poly);
         avg_t_cpu += t_cpu;
         avg_t_cpu_tab += t_cpu_tab;
         avg_t_cpu_pol += t_cpu_pol;
         avg_t_simd += t_simd;
+        avg_e_simd_poly += t_simd_poly;
 
         avg_e_cpu_tab += e_cpu_tab;
         avg_e_cpu_pol += e_cpu_pol;
         avg_e_simd += e_simd;
-
+        avg_e_simd_poly += e_simd_poly;
         printf("%-26s %11.3f %11.3f %14.2e\n", "CPU standard", t_cpu, termini / t_cpu / 1e9, 0.0);
         printf("%-26s %11.3f %11.3f %14.2e\n", "CPU tabelle", t_cpu_tab, termini / t_cpu_tab / 1e9, e_cpu_tab);
         printf("%-26s %11.3f %11.3f %14.2e\n", "CPU polinomiale", t_cpu_pol, termini / t_cpu_pol / 1e9, e_cpu_pol);
         printf("%-26s %11.3f %11.3f %14.2e\n", "SIMD", t_simd, termini / t_simd / 1e9, e_simd);
+        printf("%-26s %11.3f %11.3f %14.2e\n", "SIMD polinomiale", t_simd_poly, termini / t_simd_poly / 1e9, e_simd_poly);
     }
 
     avg_t_cpu /= reps;
     avg_t_cpu_tab /= reps;
     avg_t_cpu_pol /= reps;
     avg_t_simd /= reps;
+    avg_t_simd_poly /= reps;
 
     avg_e_cpu_tab /= reps;
     avg_e_cpu_pol /= reps;
     avg_e_simd /= reps;
+    avg_e_simd_poly /= reps;
 
     printf("\n");
     printf("Tempo medio:\n");
@@ -463,19 +485,20 @@ int main(int argc, char **argv) {
     printf("CPU con tabelle:   %.2f s\n", avg_t_cpu_tab);
     printf("CPU polinomiale:   %.2f s\n", avg_t_cpu_pol);
     printf("SIMD:   %.2f s\n", avg_t_simd);
-
+    printf("SIMD polinomiale:   %.2f s\n", avg_t_simd_poly);
     printf("\n");
     printf("Speedup rispetto a powf:\n");
     printf("CPU con tabelle:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_cpu_tab);
     printf("CPU polinomiale:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_cpu_pol);
     printf("SIMD:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_simd);
+    printf("SIMD polinomiale:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_simd_poly);
 
     printf("\n");
     printf("Errore relativo medio:\n");
     printf("CPU con tabelle:   %.2e\n", avg_e_cpu_tab);
     printf("CPU polinomiale:   %.2e\n", avg_e_cpu_pol);
     printf("SIMD:   %.2e\n", avg_e_simd);
-
-    free(A); free(B); free(C_cpu); free(C_trc_tab); free(C_trc_pol); free(C_simd);
+    printf("SIMD polinomiale:   %.2e\n", avg_e_simd_poly);
+    free(A); free(B); free(C_cpu); free(C_trc_tab); free(C_trc_pol); free(C_simd); free(C_simd_poly);
     return 0;
 }
