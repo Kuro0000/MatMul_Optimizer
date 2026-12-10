@@ -4,6 +4,12 @@
 #include <time.h>
 #include <string.h>
 
+
+#define BIAS_32 ((int32_t)127 << 23)
+#define LP_MIN (-126 * (1 << 23))   // p * log2|d| limitato a -126: sotto, |d|^p e' ~0
+
+
+
 // Function to check CUDA errors
 #define CHECK(call) \
 { \
@@ -23,19 +29,23 @@ double cpuSecond() {
     return ((double)ts.tv_sec + (double)ts.tv_nsec * 1.e-9);
 }
 
-// Initialize matrix data with random values
-void initialData(float *ip, int size) {
-    for (int i = 0; i < size; i++) {
-        ip[i] = (float)(rand() & 0xFF) / 10.0f;
-    }
+
+static void minkowski_cpu(const float *A, const float *B, float *C, int N, int M, int D, float p) {
+    for (int i = 0; i < N; i++)
+        for (int j = 0; j < M; j++) {
+            float acc = 0.0f;
+            for (int k = 0; k < D; k++)
+                acc += powf(fabsf(A[i * D + k] - B[j * D + k]), p);
+            C[i * M + j] = powf(acc, 1.0f/p);
+        }
 }
 
 // Check if CPU and GPU results match
 void checkResult(float *hostRef, float *gpuRef, const int size) {
-    double epsilon = 1.0E-8;
+    double epsilon = 1.0E-2;
     bool match = 1;
     for (int i = 0; i < size; i++) {
-        if (abs(hostRef[i] - gpuRef[i]) > epsilon) {
+        if (fabsf(hostRef[i] - gpuRef[i]) > epsilon) {
             match = 0;
             printf("Arrays do not match!\n");
             printf("host %5.2f gpu %5.2f at current %d\n", hostRef[i], gpuRef[i], i);
@@ -46,75 +56,59 @@ void checkResult(float *hostRef, float *gpuRef, const int size) {
 }
 
 
-// CUDA kernel for matrix addition (2D grid and 2D block)
-// This is the generic kernel that can be used for all configurations
-// by adjusting the launch parameters in the main function
-__global__ void sumMatrixOnGPU2D(float *MatA, float *MatB, float *MatC, int W, int H) {
-    unsigned int ix = threadIdx.x + blockIdx.x * blockDim.x;
-    unsigned int iy = threadIdx.y + blockIdx.y * blockDim.y;
-    if (ix < W && iy < H){
-        unsigned int idx = iy * W + ix;
-        MatC[idx] = MatA[idx] + MatB[idx];
-    }
-}
+__global__ void minkowski_cuda(float *A, float *B, float *C, int N, int M, int D, float p) {
+    unsigned int ix = blockIdx.x * blockDim.x + threadIdx.x; // indice su N (o M)
+    unsigned int iy = blockIdx.y * blockDim.y + threadIdx.y; // indice su M (o N)
 
-// The following kernels are included for educational purposes only.
-// They demonstrate how different grid/block configurations can be handled.
-// In practice, the generic sumMatrixOnGPU2D kernel above can be used for all cases
-// by adjusting the launch configuration.
-
-
-// CUDA kernel for matrix addition (1D grid and 2D block)
-// NOTE: This kernel is included for educational purposes.
-// The same result can be achieved using sumMatrixOnGPU2D with the following configuration:
-// block = dim3(1, block_dim_y);
-// grid = dim3(W, 1);
-// sumMatrixOnGPU2D<<<grid, block>>>(d_MatA, d_MatB, d_MatC, W, H);
-__global__ void sumMatrixOnGPU1D2D(float *MatA, float *MatB, float *MatC, int W, int H) {
-   unsigned int ix = blockIdx.x;
-   unsigned int iy = threadIdx.y;
-   if (ix < W && iy < H) {
-       unsigned int idx = iy * W + ix;
-       MatC[idx] = MatA[idx] + MatB[idx];
-   }
-}
-
-// CUDA kernel for matrix addition (2D grid and 1D block)
-// NOTE: This kernel is included for educational purposes.
-// The same result can be achieved using sumMatrixOnGPU2D with the following configuration:
-// block = dim3(block_dim_x, 1);
-// grid = dim3((W + block.x - 1) / block.x, H);
-// sumMatrixOnGPU2D<<<grid, block>>>(d_MatA, d_MatB, d_MatC, W, H);
-__global__ void sumMatrixOnGPU2D1D(float *MatA, float *MatB, float *MatC, int W, int H) {
-    unsigned int ix = threadIdx.x + blockIdx.x * blockDim.x;
-    unsigned int iy = blockIdx.y;
-    unsigned int idx = iy * W + ix;
-    if (ix < W && iy < H)
-        MatC[idx] = MatA[idx] + MatB[idx];
-}
-
-
-// CUDA kernel for matrix addition (1D grid and 1D block)
-// NOTE: This kernel uses a different approach with a for loop.
-// It cannot be directly replaced by sumMatrixOnGPU2D without modifying the kernel logic.
-__global__ void sumMatrixOnGPU1D(float *MatA, float *MatB, float *MatC, int W, int H) {
-    unsigned int ix = threadIdx.x + blockIdx.x * blockDim.x;
-    if (ix < W ) {
-        for (int iy = 0; iy < H; iy++) {
-            int idx = iy * W + ix;
-            MatC[idx] = MatA[idx] + MatB[idx];
+    if (ix < N && iy < M) {
+        unsigned int idx = ix * M + iy;
+        float acc = 0;
+        for(int k=0; k<D; k++) {
+            acc += powf(fabsf(A[ix * D + k] - B[iy * D + k]), p);
         }
+        C[idx] = powf(acc, 1.0f/p);
     }
 }
 
-// Host function for matrix addition
-void sumMatrixOnHost(float *MatA, float *MatB, float *MatC, int W, int H) {
-  for (int i = 0; i < H; i++) {
-      for (int j = 0; j < W; j++) {
-          int idx = i * W + j;
-          MatC[idx] = MatA[idx] + MatB[idx];
-      }
-  }
+__device__ float pow_trucco(float d, float p) {
+    int32_t b;
+    memcpy(&b, &d, sizeof b);
+    b &= 0x7FFFFFFF;      // bit di |d|
+    if (b < 0x00800000) {
+        if (b == 0)
+            return 0.0f;
+        float temp = (float)b;
+        memcpy(&b, &temp, sizeof b);
+        b -= 149 << 23;
+    }
+    
+    int32_t L = b - BIAS_32;
+    int32_t Lp = (int32_t)((float)L * p);
+    int32_t scale_bits = BIAS_32;               // 1.0f in bit IEEE 754 (E = 127)
+    if (Lp < LP_MIN) {
+        Lp += 64 << 23;
+        scale_bits -= 64 << 23;
+    }
+
+    int32_t r = Lp + BIAS_32;
+    float y, scale;
+    memcpy(&y, &r, sizeof y);
+    memcpy(&scale, &scale_bits, sizeof scale);
+    return y * scale;
+}
+
+__global__ void minkowski_cuda_trucco(float *A, float *B, float *C, int N, int M, int D, float p) {
+    unsigned int ix = blockIdx.x * blockDim.x + threadIdx.x; // indice su N (o M)
+    unsigned int iy = blockIdx.y * blockDim.y + threadIdx.y; // indice su M (o N)
+
+    if (ix < N && iy < M) {
+        unsigned int idx = ix * M + iy;
+        float acc = 0;
+        for(int k=0; k<D; k++) {
+            acc += pow_trucco(fabsf(A[ix * D + k] - B[iy * D + k]), p);
+        }
+        C[idx] = pow_trucco(acc, 1.0f/p);
+    }
 }
 
 int main(int argc, char **argv) {
@@ -127,111 +121,123 @@ int main(int argc, char **argv) {
     printf("Using Device %d: %s\n", dev, deviceProp.name);
     CHECK(cudaSetDevice(dev));
 
+    int block_dim_x = 16;
+    int block_dim_y = 16;
+    
+    int N = 1024;
+    int M = 1024;
+    int D = 256;
+    float p = 0.5f;
+    int reps = 1;
+
+
     // Check command line arguments
-    if (argc != 6) {
-        printf("Usage: %s <kernel_type> <block_dim_x> <block_dim_y> <matrix_width> <matrix_height>\n", argv[0]);
+    /*if (argc != 7) {
+        printf("Usage: %s <block_dim_x> <block_dim_y> <N> <M> <D>\n", argv[0]);
         printf("Kernel types: CPU, 2D, 1D2D, 1D, 2D1D\n");
         return 1;
     }
 
     // Parse command line arguments
-    const char* kernel_type = argv[1];
-    int block_dim_x = atoi(argv[2]);
-    int block_dim_y = atoi(argv[3]);
-    int W = atoi(argv[4]);  // Matrix width
-    int H = atoi(argv[5]);  // Matrix height
+    int block_dim_x = (argc > 1) ?atoi(argv[2]);
+    int block_dim_y = (argc > 2) ?atoi(argv[3]);
+    
+    int N = (argc > 4) ? atoi(argv[4]) : 1024;
+    int M = (argc > 5) ? atoi(argv[5]) : 1024;
+    int D = (argc > 6) ? atoi(argv[6]) : 256;
+    float p = (argc > 4) ? (float)atof(argv[4]) : 0.5f;
+    int reps = (argc > 5) ? atoi(argv[5]) : 3;
+    double termini = (double)N * M * D;
 
-    int size = W * H;
-    int nBytes = size * sizeof(float);
-    printf("Matrix size: W %d H %d\n", W, H);
+    if (N <= 0 || M <= 0 || D <= 0) {
+        printf("N, M e D devono essere positivi.\n");
+        return 1;
+    }
+    if (D % SSE_DATA_LANE != 0) {
+        printf("D deve essere multiplo di %d.\n", SSE_DATA_LANE);
+        return 1;
+    }
+    if ((double)N * M > INT_MAX || (double)N * D > INT_MAX || (double)M * D > INT_MAX) {
+        printf("Matrici troppo grandi per indici a 32 bit.\n");
+        return 1;
+    }
+    if (reps < 1 || reps > REPS_MAX) reps = 3;
+
+    init_tabelle();*/
 
     // Allocate host memory
-    float *h_A, *h_B, *hostRef, *gpuRef;
-    h_A = (float *)malloc(nBytes);
-    h_B = (float *)malloc(nBytes);
-    hostRef = (float *)malloc(nBytes);
-    gpuRef = (float *)malloc(nBytes);
+    size_t nA = (size_t)N * D, nB = (size_t)M * D, nC = (size_t)N * M;
+    float *h_A = (float *)malloc(nA * sizeof(float));
+    float *h_B = (float *)malloc(nB * sizeof(float));
+    float *h_C_cpu = (float *)malloc(nC * sizeof(float));
+    float *h_C_cuda = (float *)malloc(nC * sizeof(float));
+    //float *h_C_cuda_trucco = (float *)malloc(nC * sizeof(float));
 
-    // Initialize matrix data
-    double iStart = cpuSecond();
-    initialData(h_A, size);
-    initialData(h_B, size);
-    double iElaps = cpuSecond() - iStart;
-
-    memset(hostRef, 0, nBytes);
-    memset(gpuRef, 0, nBytes);
-
-    // Add matrix on CPU
-    iStart = cpuSecond();
-    sumMatrixOnHost(h_A, h_B, hostRef, W, H);
-    iElaps = cpuSecond() - iStart;
-    printf("sumMatrixOnHost elapsed %f s\n", iElaps);
-
-    // If CPU execution is requested, we're done
-    if (strcmp(kernel_type, "CPU") == 0) {
-        free(h_A);
-        free(h_B);
-        free(hostRef);
-        free(gpuRef);
-        return 0;
+    if (!h_A || !h_B || !h_C_cpu || !h_C_cuda /*|| !h_C_cuda_trucco*/ ) {
+        printf("Memoria host insufficiente.\n");
+        return 1;
     }
 
-    // Allocate device memory
-    float *d_MatA, *d_MatB, *d_MatC;
-    CHECK(cudaMalloc((void **)&d_MatA, nBytes));
-    CHECK(cudaMalloc((void **)&d_MatB, nBytes));
-    CHECK(cudaMalloc((void **)&d_MatC, nBytes));
+    srand(42);
 
-    // Transfer data from host to device
-    CHECK(cudaMemcpy(d_MatA, h_A, nBytes, cudaMemcpyHostToDevice));
-    CHECK(cudaMemcpy(d_MatB, h_B, nBytes, cudaMemcpyHostToDevice));
+    for (size_t x = 0; x < nA; x++) h_A[x] = (float)rand() / ((float)RAND_MAX + 1.0f);   // feature in [0, 1]
+    for (size_t x = 0; x < nB; x++) h_B[x] = (float)rand() / ((float)RAND_MAX + 1.0f);
+
+
+    /*double t0, t_cpu, t_cuda_pow, t_cuda_trucco;
+    double avg_t_cpu = 0, avg_t_cuda = 0, avg_t_cuda_trucco = 0;
+    double e_cuda_pow = 0, e_cuda_trucco = 0;
+    double avg_e_cuda_pow = 0, avg_e_cuda_trucco = 0;*/
+
+
+    // Add matrix on CPU
+    double iStart = cpuSecond();
+    minkowski_cpu(h_A, h_B, h_C_cpu, N, M, D, p);
+    double iElaps = cpuSecond() - iStart;
+    printf("minkowski_cpu elapsed %f s\n", iElaps);
+
+
+    // Allocate device memory
+    float *d_A, *d_B, *d_C;
+    CHECK(cudaMalloc((void **)&d_A, nA * sizeof(float)));
+    CHECK(cudaMalloc((void **)&d_B, nB * sizeof(float)));
+    CHECK(cudaMalloc((void **)&d_C, nC * sizeof(float)));
+    CHECK(cudaMemcpy(d_A, h_A, nA * sizeof(float), cudaMemcpyHostToDevice));
+    CHECK(cudaMemcpy(d_B, h_B, nB * sizeof(float), cudaMemcpyHostToDevice));
+    
 
     // Define grid and block dimensions
     dim3 block, grid;
     block = dim3(block_dim_x, block_dim_y);
-    grid = dim3((W + block.x - 1) / block.x, (H + block.y - 1) / block.y);
+    grid = dim3((N + block.x - 1) / block.x, (M + block.y - 1) / block.y);
 
     // Launch kernel
     iStart = cpuSecond();
-    if (strcmp(kernel_type, "2D") == 0) {
-        sumMatrixOnGPU2D<<<grid, block>>>(d_MatA, d_MatB, d_MatC, W, H);
-    } else if (strcmp(kernel_type, "1D2D") == 0) {
-        block = dim3(1, block_dim_y);
-        grid = dim3(W);
-        sumMatrixOnGPU1D2D<<<grid, block>>>(d_MatA, d_MatB, d_MatC, W, H);
-    } else if (strcmp(kernel_type, "1D") == 0) {
-        block = dim3(block_dim_x);
-        grid = dim3((W + block.x - 1) / block.x);
-        sumMatrixOnGPU1D<<<grid, block>>>(d_MatA, d_MatB, d_MatC, W, H);
-    } else if (strcmp(kernel_type, "2D1D") == 0) {
-        block = dim3(block_dim_x);
-        // grid remains the same as in the 2D case
-        sumMatrixOnGPU2D1D<<<grid, block>>>(d_MatA, d_MatB, d_MatC, W, H);
-    } else {
-        printf("Invalid kernel type\n");
-        return 1;
-    }
+    minkowski_cuda<<<grid, block>>>(d_A, d_B, d_C, N, M, D, p);
+    
     CHECK(cudaDeviceSynchronize());
     iElaps = cpuSecond() - iStart;
-    printf("%s <<<(%d,%d), (%d,%d)>>> elapsed %f sec\n",
-           kernel_type, grid.x, grid.y, block.x, block.y, iElaps);
+    printf("minkowski_cuda <<<(%d,%d), (%d,%d)>>> elapsed %f sec\n", grid.x, grid.y, block.x, block.y, iElaps);
 
     // Copy kernel result from device to host
-    CHECK(cudaMemcpy(gpuRef, d_MatC, nBytes, cudaMemcpyDeviceToHost));
+    CHECK(cudaMemcpy(h_C_cuda, d_C, nC * sizeof(float), cudaMemcpyDeviceToHost));
 
     // Check result
-    checkResult(hostRef, gpuRef, size);
+    checkResult(h_C_cpu, h_C_cuda, nC);
+
+
+    
 
     // Free device memory
-    CHECK(cudaFree(d_MatA));
-    CHECK(cudaFree(d_MatB));
-    CHECK(cudaFree(d_MatC));
+    CHECK(cudaFree(d_A));
+    CHECK(cudaFree(d_B));
+    CHECK(cudaFree(d_C));
 
     // Free host memory
     free(h_A);
     free(h_B);
-    free(hostRef);
-    free(gpuRef);
+    free(h_C_cpu);
+    free(h_C_cuda);
 
     // Reset CUDA device
     CHECK(cudaDeviceReset());
