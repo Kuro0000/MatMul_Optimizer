@@ -243,7 +243,7 @@ static void minkowski_cpu_polinomiale(const float *A, const float *B, float *C, 
 // ---------------------------------------------------------------------------
 // SIMD
 // ---------------------------------------------------------------------------
-static inline __m256 pow_SIMD (__m256 val, float p){
+static inline __m256 pow_SIMD_tab(__m256 val, float p){
     __m256 p_reg =_mm256_set1_ps(p);
     __m256i val_i = _mm256_castps_si256(val);
     __m256i mask = _mm256_set1_epi32(0x7FFFFFFF);
@@ -269,7 +269,7 @@ static inline __m256 pow_SIMD (__m256 val, float p){
 
 
 
-static inline void minkowski_SIMD(const float *A, const float *B, float *C, int N, int M, int D, float p) {
+static inline void minkowski_SIMD_tab(const float *A, const float *B, float *C, int N, int M, int D, float p) {
     __m256 tempA;
     __m256 tempB;
     __m256 tempD;
@@ -284,7 +284,7 @@ static inline void minkowski_SIMD(const float *A, const float *B, float *C, int 
                 tempA =_mm256_loadu_ps(A + D * i  + k);
                 tempB = _mm256_loadu_ps(B + j * D +k);
                 tempD = _mm256_sub_ps(tempA, tempB);
-                tempD = pow_SIMD(tempD, p);
+                tempD = pow_SIMD_tab(tempD, p);
                 accV = _mm256_add_ps(accV, tempD);
             }
 
@@ -445,8 +445,9 @@ int main(int argc, char **argv) {
 
         // ---------------- SIMD ----------------
         t0 = cpuSecond();
-        minkowski_SIMD(A, B, C_simd, N, M, D, p);
+        minkowski_SIMD_tab(A, B, C_simd, N, M, D, p);
         t_simd = cpuSecond() - t0;
+
         t0 = cpuSecond();
         minkowski_SIMD_poly(A, B, C_simd, N, M, D, p);
         t_simd_poly = cpuSecond() - t0;
@@ -470,7 +471,7 @@ int main(int argc, char **argv) {
         printf("%-26s %11.3f %11.3f %14.2e\n", "CPU standard", t_cpu, termini / t_cpu / 1e9, 0.0);
         printf("%-26s %11.3f %11.3f %14.2e\n", "CPU tabelle", t_cpu_tab, termini / t_cpu_tab / 1e9, e_cpu_tab);
         printf("%-26s %11.3f %11.3f %14.2e\n", "CPU polinomiale", t_cpu_pol, termini / t_cpu_pol / 1e9, e_cpu_pol);
-        printf("%-26s %11.3f %11.3f %14.2e\n", "SIMD", t_simd, termini / t_simd / 1e9, e_simd);
+        printf("%-26s %11.3f %11.3f %14.2e\n", "SIMD tabella", t_simd, termini / t_simd / 1e9, e_simd);
         printf("%-26s %11.3f %11.3f %14.2e\n", "SIMD polinomiale", t_simd_poly, termini / t_simd_poly / 1e9, e_simd_poly);
     }
 
@@ -490,20 +491,20 @@ int main(int argc, char **argv) {
     printf("CPU standard:   %.2f s\n", avg_t_cpu);
     printf("CPU con tabelle:   %.2f s\n", avg_t_cpu_tab);
     printf("CPU polinomiale:   %.2f s\n", avg_t_cpu_pol);
-    printf("SIMD:   %.2f s\n", avg_t_simd);
+    printf("SIMD tabella:   %.2f s\n", avg_t_simd);
     printf("SIMD polinomiale:   %.2f s\n", avg_t_simd_poly);
     printf("\n");
     printf("Speedup rispetto a powf:\n");
     printf("CPU con tabelle:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_cpu_tab);
     printf("CPU polinomiale:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_cpu_pol);
-    printf("SIMD:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_simd);
+    printf("SIMD tabella:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_simd);
     printf("SIMD polinomiale:   %.2fx rispetto a powf\n", avg_t_cpu / avg_t_simd_poly);
 
     printf("\n");
     printf("Errore relativo medio:\n");
     printf("CPU con tabelle:   %.2e\n", avg_e_cpu_tab);
     printf("CPU polinomiale:   %.2e\n", avg_e_cpu_pol);
-    printf("SIMD:   %.2e\n", avg_e_simd);
+    printf("SIMD tabella:   %.2e\n", avg_e_simd);
     printf("SIMD polinomiale:   %.2e\n", avg_e_simd_poly);
     free(A); free(B); free(C_cpu); free(C_trc_tab); free(C_trc_pol); free(C_simd); free(C_simd_poly);
     return 0;
